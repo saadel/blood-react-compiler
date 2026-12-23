@@ -1,6 +1,6 @@
 # blood-react-compiler (`brc`)
 
-A pure-Blood vertical slice of the React Compiler (auto-memoizing TSX/JSX compiler), built with zero `unsafe` and zero C/FFI dependencies in the core compiler.
+An auto-memoizing TSX/JSX compiler written in pure Blood (zero `unsafe`, zero C/FFI), implementing the React Compiler pipeline (Lexer → TSX Parser → HIR → SSA → Reactive Scopes → `react/compiler-runtime` codegen).
 
 Compiles to a **942 KB native binary** and a **257 KB WebAssembly module (88 KB gzipped, zero host imports)** with a **[live 3-pane browser playground](https://saadel.dev/brc/)** (`playground/index.html`) and a zero-dependency Vite plugin (`vite-plugin-brc/`).
 
@@ -189,7 +189,7 @@ python3 -m http.server -d playground 8080
 
 ## Scope & Limitations
 
-`brc` v0.3 is a pure-Blood vertical slice of the React Compiler architecture, not a drop-in replacement for `babel-plugin-react-compiler`:
+`brc` v0.3 is an experimental pure-Blood implementation of the React Compiler architecture (**96/100** on official Meta fixtures), not yet a full drop-in replacement for `babel-plugin-react-compiler`:
 
 - **`useMemo` / `useCallback` unwrapping**: Bare and `React.`-namespaced `useCallback(fn, deps)` and single-expression / single-return `useMemo(() => ..., deps)` calls are unwrapped directly into reactive scopes and `$[i]` cache slots (dropping `deps`). Calls with omitted `deps`, multiple returns, or inner control flow safely remain wrapped.
 - **Loop-body memoization**: `for`, `for..of`, and `while` loops lower into explicit `Header -> Body -> Latch -> Exit` CFG blocks with SSA `Phi` nodes. Loop blocks are marked non-splittable, and allocating or accumulator-mutating loops (including nested loops) are lifted with their accumulator declaration into one enclosing reactive scope.
