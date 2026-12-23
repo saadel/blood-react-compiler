@@ -1,0 +1,624 @@
+namespace brc
+
+/// Appends every place read by instruction `ins` into `out`.
+pub fn instr_read_places(hir: HirFn, ins: HirInstr, mut out: Vec<u32>) {
+    match ins.kind {
+        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.LoadLocal | InstrKind.PropertyLoad | InstrKind.UnaryOp | InstrKind.PostfixOp
+        | InstrKind.SpreadExpr | InstrKind.NewExpr => {
+            if ins.op1 != NONE_U32 { out.push(ins.op1) }
+        }
+        InstrKind.StoreLocal => {
+            if ins.op2 != NONE_U32 { out.push(ins.op2) }
+        }
+        InstrKind.DestructureProp => {
+            if ins.op1 != NONE_U32 { out.push(ins.op1) }
+            if ins.op2 != NONE_U32 { out.push(ins.op2) }
+        }
+        InstrKind.ComputedLoad | InstrKind.BinaryOp | InstrKind.AssignProp => {
+            if ins.op1 != NONE_U32 { out.push(ins.op1) }
+            if ins.op2 != NONE_U32 { out.push(ins.op2) }
+        }
+        InstrKind.Ternary => {
+            if ins.op1 != NONE_U32 { out.push(ins.op1) }
+            if ins.op2 != NONE_U32 { out.push(ins.op2) }
+            if ins.op3 != NONE_U32 { out.push(ins.op3) }
+        }
+        InstrKind.CallExpr => {
+            if ins.op1 != NONE_U32 { out.push(ins.op1) }
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                out.push(hir.arg_places[(ins.list_start + i).to_u64()])
+                i = i + 1u32
+            }
+        }
+        InstrKind.ArrayExpr | InstrKind.ArrowFn => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                out.push(hir.arg_places[(ins.list_start + i).to_u64()])
+                i = i + 1u32
+            }
+        }
+        InstrKind.ObjectExpr => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let it = hir.obj_items[(ins.list_start + i).to_u64()]
+                out.push(it.value_place)
+                i = i + 1u32
+            }
+        }
+        InstrKind.JsxFragment => {
+            let j: u32 = 0u32
+            while j < ins.list2_len {
+                out.push(hir.jsx_children[(ins.list2_start + j).to_u64()])
+                j = j + 1u32
+            }
+        }
+        InstrKind.JsxElement => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let at = hir.jsx_attrs[(ins.list_start + i).to_u64()]
+                if at.value_place != NONE_U32 { out.push(at.value_place) }
+                i = i + 1u32
+            }
+            let j: u32 = 0u32
+            while j < ins.list2_len {
+                out.push(hir.jsx_children[(ins.list2_start + j).to_u64()])
+                j = j + 1u32
+            }
+        }
+    }
+}
+
+fn remap_place_in_instr(mut hir: HirFn, iid: u32, map: Vec<u32>) {
+    let ins = hir.instrs[iid.to_u64()]
+    match ins.kind {
+        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.LoadLocal | InstrKind.PropertyLoad | InstrKind.UnaryOp | InstrKind.PostfixOp
+        | InstrKind.SpreadExpr | InstrKind.NewExpr => {
+            if ins.op1 != NONE_U32 && ins.op1.to_u64() < map.len() {
+                let r = map[ins.op1.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op1 = r }
+            }
+        }
+        InstrKind.StoreLocal => {
+            if ins.op2 != NONE_U32 && ins.op2.to_u64() < map.len() {
+                let r = map[ins.op2.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op2 = r }
+            }
+        }
+        InstrKind.DestructureProp | InstrKind.ComputedLoad | InstrKind.BinaryOp | InstrKind.AssignProp => {
+            if ins.op1 != NONE_U32 && ins.op1.to_u64() < map.len() {
+                let r = map[ins.op1.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op1 = r }
+            }
+            if ins.op2 != NONE_U32 && ins.op2.to_u64() < map.len() {
+                let r = map[ins.op2.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op2 = r }
+            }
+        }
+        InstrKind.Ternary => {
+            if ins.op1 != NONE_U32 && ins.op1.to_u64() < map.len() {
+                let r = map[ins.op1.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op1 = r }
+            }
+            if ins.op2 != NONE_U32 && ins.op2.to_u64() < map.len() {
+                let r = map[ins.op2.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op2 = r }
+            }
+            if ins.op3 != NONE_U32 && ins.op3.to_u64() < map.len() {
+                let r = map[ins.op3.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op3 = r }
+            }
+        }
+        InstrKind.CallExpr => {
+            if ins.op1 != NONE_U32 && ins.op1.to_u64() < map.len() {
+                let r = map[ins.op1.to_u64()]
+                if r != NONE_U32 { hir.instrs[iid.to_u64()].op1 = r }
+            }
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let idx = (ins.list_start + i).to_u64()
+                let p = hir.arg_places[idx]
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.arg_places[idx] = r }
+                }
+                i = i + 1u32
+            }
+        }
+        InstrKind.ArrayExpr | InstrKind.ArrowFn => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let idx = (ins.list_start + i).to_u64()
+                let p = hir.arg_places[idx]
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.arg_places[idx] = r }
+                }
+                i = i + 1u32
+            }
+        }
+        InstrKind.ObjectExpr => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let idx = (ins.list_start + i).to_u64()
+                let p = hir.obj_items[idx].value_place
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.obj_items[idx].value_place = r }
+                }
+                i = i + 1u32
+            }
+        }
+        InstrKind.JsxFragment => {
+            let j: u32 = 0u32
+            while j < ins.list2_len {
+                let idx = (ins.list2_start + j).to_u64()
+                let p = hir.jsx_children[idx]
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.jsx_children[idx] = r }
+                }
+                j = j + 1u32
+            }
+        }
+        InstrKind.JsxElement => {
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let idx = (ins.list_start + i).to_u64()
+                let p = hir.jsx_attrs[idx].value_place
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.jsx_attrs[idx].value_place = r }
+                }
+                i = i + 1u32
+            }
+            let j: u32 = 0u32
+            while j < ins.list2_len {
+                let idx = (ins.list2_start + j).to_u64()
+                let p = hir.jsx_children[idx]
+                if p != NONE_U32 && p.to_u64() < map.len() {
+                    let r = map[p.to_u64()]
+                    if r != NONE_U32 { hir.jsx_children[idx] = r }
+                }
+                j = j + 1u32
+            }
+        }
+    }
+}
+
+fn block_succs(term: Terminal, mut out: Vec<u32>) {
+    match term.kind {
+        TermKind.Goto => {
+            if term.target != NONE_U32 { out.push(term.target) }
+        }
+        TermKind.Branch => {
+            if term.target != NONE_U32 { out.push(term.target) }
+            if term.alternate != NONE_U32 && term.alternate != term.target {
+                out.push(term.alternate)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compute_preds(mut hir: HirFn) {
+    let nb = hir.blocks.len()
+    let i: u64 = 0u64
+    while i < nb {
+        hir.blocks[i].preds.clear()
+        i = i + 1u64
+    }
+    let succs = Vec.new<u32>()
+    let b: u64 = 0u64
+    while b < nb {
+        succs.clear()
+        block_succs(hir.blocks[b].term, mut succs)
+        for s in succs {
+            if s.to_u64() < nb {
+                hir.blocks[s.to_u64()].preds.push(b.to_u32())
+            }
+        }
+        b = b + 1u64
+    }
+}
+
+fn rpo_dfs(hir: HirFn, bid: u32, mut visited: Vec<bool>, mut post: Vec<u32>) {
+    if bid.to_u64() >= hir.blocks.len() || visited[bid.to_u64()] { return }
+    visited[bid.to_u64()] = true
+    let succs = Vec.new<u32>()
+    block_succs(hir.blocks[bid.to_u64()].term, mut succs)
+    for s in succs {
+        rpo_dfs(hir, s, mut visited, mut post)
+    }
+    post.push(bid)
+}
+
+fn intersect_dom(mut b1: u32, mut b2: u32, rpo_idx: Vec<u32>, idom: Vec<u32>) -> u32 {
+    while b1 != b2 {
+        while rpo_idx[b1.to_u64()] > rpo_idx[b2.to_u64()] {
+            let next = idom[b1.to_u64()]
+            if next == NONE_U32 || next == b1 { break }
+            b1 = next
+        }
+        while rpo_idx[b2.to_u64()] > rpo_idx[b1.to_u64()] {
+            let next = idom[b2.to_u64()]
+            if next == NONE_U32 || next == b2 { break }
+            b2 = next
+        }
+        if b1 != b2 && rpo_idx[b1.to_u64()] == rpo_idx[b2.to_u64()] {
+            break
+        }
+    }
+    b1
+}
+
+/// Computes immediate dominators using Cooper-Harvey-Kennedy iterative algorithm.
+fn compute_dominators(mut hir: HirFn) {
+    let nb = hir.blocks.len()
+    if nb == 0u64 { return }
+    let visited = Vec.with_capacity<bool>(nb)
+    let rpo_idx = Vec.with_capacity<u32>(nb)
+    let idom = Vec.with_capacity<u32>(nb)
+    let i: u64 = 0u64
+    while i < nb {
+        visited.push(false)
+        rpo_idx.push(NONE_U32)
+        idom.push(NONE_U32)
+        i = i + 1u64
+    }
+    let post = Vec.with_capacity<u32>(nb)
+    rpo_dfs(hir, 0u32, mut visited, mut post)
+    post.reverse()
+    let rpo = post
+    let ri: u64 = 0u64
+    while ri < rpo.len() {
+        rpo_idx[rpo[ri].to_u64()] = ri.to_u32()
+        ri = ri + 1u64
+    }
+    idom[0] = 0u32
+
+    let changed = true
+    while changed {
+        changed = false
+        let idx: u64 = 1u64
+        while idx < rpo.len() {
+            let b = rpo[idx]
+            let new_idom = NONE_U32
+            for p in hir.blocks[b.to_u64()].preds {
+                if idom[p.to_u64()] != NONE_U32 {
+                    if new_idom == NONE_U32 {
+                        new_idom = p
+                    } else {
+                        let b2 = p
+                        new_idom = intersect_dom(mut new_idom, mut b2, rpo_idx, idom)
+                    }
+                }
+            }
+            if new_idom != NONE_U32 && idom[b.to_u64()] != new_idom {
+                idom[b.to_u64()] = new_idom
+                changed = true
+            }
+            idx = idx + 1u64
+        }
+    }
+
+    let b: u64 = 0u64
+    while b < nb {
+        hir.blocks[b].idom = idom[b]
+        b = b + 1u64
+    }
+}
+
+/// Checks whether block `a` dominates block `b`.
+pub fn dominates(hir: HirFn, a: u32, b: u32) -> bool {
+    if a == b { return true }
+    if a == NONE_U32 || b == NONE_U32 { return false }
+    let nb = hir.blocks.len()
+    if a.to_u64() >= nb || b.to_u64() >= nb { return false }
+    let cur = b
+    let steps: u64 = 0u64
+    while steps <= nb {
+        if cur == a { return true }
+        let next = hir.blocks[cur.to_u64()].idom
+        if next == NONE_U32 || next == cur { break }
+        cur = next
+        steps = steps + 1u64
+    }
+    false
+}
+
+/// Converts a lowered HirFn into Static Single Assignment form with Phi nodes.
+pub fn to_ssa(mut hir: HirFn) {
+    let nb = hir.blocks.len()
+    if nb == 0u64 { return }
+    compute_preds(mut hir)
+    compute_dominators(mut hir)
+
+    // 1. Compute dominance frontiers DF[b]
+    let df: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(nb)
+    let b: u64 = 0u64
+    while b < nb {
+        df.push(Vec.new<u32>())
+        b = b + 1u64
+    }
+    b = 0u64
+    while b < nb {
+        let preds = hir.blocks[b].preds.clone()
+        if preds.len() >= 2u64 {
+            let b_idom = hir.blocks[b].idom
+            for p in preds {
+                let runner = p
+                let guard: u64 = 0u64
+                while runner != b_idom && runner != NONE_U32 && guard <= nb {
+                    if !df[runner.to_u64()].contains(b.to_u32()) {
+                        df[runner.to_u64()].push(b.to_u32())
+                    }
+                    let next = hir.blocks[runner.to_u64()].idom
+                    if next == runner { break }
+                    runner = next
+                    guard = guard + 1u64
+                }
+            }
+        }
+        b = b + 1u64
+    }
+
+    // 2. Collect defs per ident_id across blocks
+    let n_idents = hir.next_ident_id.to_u64()
+    let def_blocks: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(n_idents)
+    let id_i: u64 = 0u64
+    while id_i < n_idents {
+        def_blocks.push(Vec.new<u32>())
+        id_i = id_i + 1u64
+    }
+    b = 0u64
+    while b < nb {
+        for iid in hir.blocks[b].instrs {
+            let lv = hir.instrs[iid.to_u64()].lvalue
+            if lv != NONE_U32 {
+                let ident = hir.places[lv.to_u64()].ident_id.to_u64()
+                if ident < n_idents && !def_blocks[ident].contains(b.to_u32()) {
+                    def_blocks[ident].push(b.to_u32())
+                }
+            }
+        }
+        b = b + 1u64
+    }
+
+    // 3. Insert Phi nodes at iterated dominance frontiers for multi-def variables
+    let has_phi: Vec<Vec<bool>> = Vec.with_capacity<Vec<bool>>(nb)
+    b = 0u64
+    while b < nb {
+        let row = Vec.with_capacity<bool>(n_idents)
+        let k: u64 = 0u64
+        while k < n_idents { row.push(false); k = k + 1u64 }
+        has_phi.push(move row)
+        b = b + 1u64
+    }
+    let id_u: u64 = 0u64
+    while id_u < n_idents {
+        if def_blocks[id_u].len() >= 2u64 {
+            let work = def_blocks[id_u].clone()
+            let wi: u64 = 0u64
+            while wi < work.len() {
+                let db = work[wi]
+                wi = wi + 1u64
+                for f in df[db.to_u64()] {
+                    if !has_phi[f.to_u64()][id_u] {
+                        has_phi[f.to_u64()][id_u] = true
+                        let phi_p = hir_new_named_place(mut hir, id_u.to_u32(), NONE_U32, NONE_U32, PlaceKind.Local, f)
+                        hir.blocks[f.to_u64()].phis.push(PhiNode {
+                            place: phi_p,
+                            ident_id: id_u.to_u32(),
+                            sources: Vec.new<PhiSource>(),
+                        })
+                        if !work.contains(f) {
+                            work.push(f)
+                        }
+                    }
+                }
+            }
+        }
+        id_u = id_u + 1u64
+    }
+
+    // 4. Assign unique SSA version numbers & record def order via dominator-tree DFS
+    let dom_children: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(nb)
+    b = 0u64
+    while b < nb { dom_children.push(Vec.new<u32>()); b = b + 1u64 }
+    b = 1u64
+    while b < nb {
+        let id = hir.blocks[b].idom
+        if id != NONE_U32 && id != b.to_u32() && id.to_u64() < nb {
+            dom_children[id.to_u64()].push(b.to_u32())
+        }
+        b = b + 1u64
+    }
+
+    let stacks: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(n_idents)
+    let next_ver = Vec.with_capacity<u32>(n_idents)
+    id_i = 0u64
+    while id_i < n_idents {
+        stacks.push(Vec.new<u32>())
+        next_ver.push(0u32)
+        id_i = id_i + 1u64
+    }
+
+    // Seed param places as version 0? Actually LoadParam defines them in block 0.
+    let active_place = Vec.with_capacity<u32>(hir.places.len())
+    let pi: u64 = 0u64
+    while pi < hir.places.len() {
+        active_place.push(pi.to_u32())
+        pi = pi + 1u64
+    }
+
+    rename_block(mut hir, 0u32, dom_children, mut stacks, mut next_ver, mut active_place)
+}
+
+fn rename_block(
+    mut hir: HirFn,
+    bid: u32,
+    dom_children: Vec<Vec<u32>>,
+    mut stacks: Vec<Vec<u32>>,
+    mut next_ver: Vec<u32>,
+    mut active_place: Vec<u32>,
+) {
+    let pushed = Vec.new<u32>()
+    let saved_active: Vec<(u32, u32)> = Vec.new<(u32, u32)>()
+
+    // Phi defs
+    let phi_idx: u64 = 0u64
+    while phi_idx < hir.blocks[bid.to_u64()].phis.len() {
+        let phi_p = hir.blocks[bid.to_u64()].phis[phi_idx].place
+        let ident = hir.blocks[bid.to_u64()].phis[phi_idx].ident_id
+        let v = next_ver[ident.to_u64()]
+        next_ver[ident.to_u64()] = v + 1u32
+        hir.places[phi_p.to_u64()].version = v
+        hir.places[phi_p.to_u64()].ssa_id = phi_p
+        hir.places[phi_p.to_u64()].def_block = bid
+        hir.places[phi_p.to_u64()].def_instr = NONE_U32
+        stacks[ident.to_u64()].push(phi_p)
+        pushed.push(ident)
+        phi_idx = phi_idx + 1u64
+    }
+
+    // Rename instruction uses and register defs
+    let i_idx: u64 = 0u64
+    while i_idx < hir.blocks[bid.to_u64()].instrs.len() {
+        let iid = hir.blocks[bid.to_u64()].instrs[i_idx]
+        // Build quick remap for any ident currently on stack
+        let reads = Vec.new<u32>()
+        instr_read_places(hir, hir.instrs[iid.to_u64()], mut reads)
+        let rmap = active_place.clone()
+        for rp in reads {
+            if rp != NONE_U32 && rp.to_u64() < hir.places.len() {
+                let ident = hir.places[rp.to_u64()].ident_id.to_u64()
+                if ident < stacks.len() && stacks[ident].len() > 0u64 {
+                    rmap[rp.to_u64()] = stacks[ident][stacks[ident].len() - 1u64]
+                }
+            }
+        }
+        remap_place_in_instr(mut hir, iid, rmap)
+
+        let lv = hir.instrs[iid.to_u64()].lvalue
+        if lv != NONE_U32 && lv.to_u64() < hir.places.len() {
+            let ident = hir.places[lv.to_u64()].ident_id
+            let v = next_ver[ident.to_u64()]
+            next_ver[ident.to_u64()] = v + 1u32
+            hir.places[lv.to_u64()].version = v
+            hir.places[lv.to_u64()].ssa_id = lv
+            hir.places[lv.to_u64()].def_block = bid
+            hir.places[lv.to_u64()].def_instr = iid
+            stacks[ident.to_u64()].push(lv)
+            pushed.push(ident)
+            saved_active.push((lv, active_place[lv.to_u64()]))
+            active_place[lv.to_u64()] = lv
+        }
+        i_idx = i_idx + 1u64
+    }
+
+    // Rename terminal value
+    let tv = hir.blocks[bid.to_u64()].term.value
+    if tv != NONE_U32 && tv.to_u64() < hir.places.len() {
+        let ident = hir.places[tv.to_u64()].ident_id.to_u64()
+        if ident < stacks.len() && stacks[ident].len() > 0u64 {
+            hir.blocks[bid.to_u64()].term.value = stacks[ident][stacks[ident].len() - 1u64]
+        }
+    }
+
+    // Fill successor Phi sources
+    let succs = Vec.new<u32>()
+    block_succs(hir.blocks[bid.to_u64()].term, mut succs)
+    for s in succs {
+        let p_idx: u64 = 0u64
+        while p_idx < hir.blocks[s.to_u64()].phis.len() {
+            let ident = hir.blocks[s.to_u64()].phis[p_idx].ident_id.to_u64()
+            if ident < stacks.len() && stacks[ident].len() > 0u64 {
+                let top = stacks[ident][stacks[ident].len() - 1u64]
+                hir.blocks[s.to_u64()].phis[p_idx].sources.push(PhiSource { block_id: bid, place_id: top })
+            }
+            p_idx = p_idx + 1u64
+        }
+    }
+
+    // Recurse into dominator-tree children
+    for child in dom_children[bid.to_u64()] {
+        rename_block(mut hir, child, dom_children, mut stacks, mut next_ver, mut active_place)
+    }
+
+    // Pop stack entries pushed in this block
+    for ident in pushed {
+        let st_len = stacks[ident.to_u64()].len()
+        if st_len > 0u64 {
+            stacks[ident.to_u64()].truncate(st_len - 1u64)
+        }
+    }
+    let si = saved_active.len()
+    while si > 0u64 {
+        si = si - 1u64
+        let pair = saved_active[si]
+        active_place[pair.0.to_u64()] = pair.1
+    }
+}
+
+/// Verifies the SSA define-before-use property across all blocks and instructions.
+pub fn verify_ssa(hir: HirFn) -> bool {
+    let nb = hir.blocks.len()
+    let defined: Vec<bool> = Vec.with_capacity<bool>(hir.places.len())
+    let i: u64 = 0u64
+    while i < hir.places.len() {
+        defined.push(hir.places[i].kind == PlaceKind.Global || hir.places[i].kind == PlaceKind.Param)
+        i = i + 1u64
+    }
+
+    // Map each instruction id to its position inside its block
+    let instr_pos: Vec<u32> = Vec.with_capacity<u32>(hir.instrs.len())
+    let ii: u64 = 0u64
+    while ii < hir.instrs.len() { instr_pos.push(NONE_U32); ii = ii + 1u64 }
+    let bi: u64 = 0u64
+    while bi < nb {
+        let j: u64 = 0u64
+        while j < hir.blocks[bi].instrs.len() {
+            let iid = hir.blocks[bi].instrs[j]
+            instr_pos[iid.to_u64()] = j.to_u32()
+            j = j + 1u64
+        }
+        bi = bi + 1u64
+    }
+
+    bi = 0u64
+    while bi < nb {
+        let bid = bi.to_u32()
+        let j: u64 = 0u64
+        while j < hir.blocks[bi].instrs.len() {
+            let iid = hir.blocks[bi].instrs[j]
+            let reads = Vec.new<u32>()
+            instr_read_places(hir, hir.instrs[iid.to_u64()], mut reads)
+            for rp in reads {
+                if rp == NONE_U32 || rp.to_u64() >= hir.places.len() { continue }
+                let pl = hir.places[rp.to_u64()]
+                if pl.kind == PlaceKind.Global { continue }
+                if pl.def_block == NONE_U32 {
+                    if !defined[rp.to_u64()] { return false }
+                } else if pl.def_block == bid {
+                    // Phi nodes (def_instr == NONE_U32) are defined at block entry.
+                    if pl.def_instr != NONE_U32 {
+                        let dp = instr_pos[pl.def_instr.to_u64()]
+                        if dp == NONE_U32 || dp >= j.to_u32() {
+                            return false
+                        }
+                    }
+                } else {
+                    if !dominates(hir, pl.def_block, bid) {
+                        return false
+                    }
+                }
+            }
+            j = j + 1u64
+        }
+        bi = bi + 1u64
+    }
+    true
+}

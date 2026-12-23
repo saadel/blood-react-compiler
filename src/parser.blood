@@ -1,0 +1,1744 @@
+namespace brc
+
+pub const NONE_U32: u32 = 4294967295u32
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+    // Expressions
+    Ident,
+    Num,
+    Str,
+    Template,
+    Bool,
+    Null,
+    Undefined,
+    Binary,
+    Unary,
+    Postfix,
+    Assign,
+    Ternary,
+    Member,
+    Computed,
+    Call,
+    NewExpr,
+    ObjectExpr,
+    ArrayExpr,
+    SpreadExpr,
+    ArrowFn,
+    JsxElement,
+    JsxFragment,
+    JsxText,
+    JsxExpr,
+    // Statements / decls
+    EmptyStmt,
+    BlockStmt,
+    ExprStmt,
+    ReturnStmt,
+    VarDecl,
+    IfStmt,
+    ForStmt,
+    ForOfStmt,
+    WhileStmt,
+    BreakStmt,
+    ContinueStmt,
+    FnDecl,
+    ImportDecl,
+    TypeDecl,
+}
+
+@derive(Copy)
+pub struct Node {
+    kind: NodeKind,
+    start: u32,
+    end: u32,
+    // Generic operand slots (meaning depends on kind)
+    a: u32,
+    b: u32,
+    c: u32,
+    d: u32,
+    // Secondary span (e.g. operator, prop name, tag name, function name)
+    name_start: u32,
+    name_end: u32,
+    flags: u32,
+}
+
+// Node flags bitmask
+pub const FLAG_EXPORT: u32 = 1u32
+pub const FLAG_DEFAULT: u32 = 2u32
+pub const FLAG_CONST: u32 = 4u32
+pub const FLAG_LET: u32 = 8u32
+pub const FLAG_OPTIONAL: u32 = 16u32
+pub const FLAG_ASYNC: u32 = 32u32
+pub const FLAG_TYPE_ONLY: u32 = 64u32
+pub const FLAG_BLOCK_BODY: u32 = 128u32
+pub const FLAG_IS_HOOK_CALL: u32 = 256u32
+pub const FLAG_BOOL_TRUE: u32 = 512u32
+pub const FLAG_SHORTHAND: u32 = 1024u32
+pub const FLAG_REST: u32 = 2048u32
+pub const FLAG_COMPUTED: u32 = 4096u32
+pub const FLAG_IS_COMPONENT: u32 = 8192u32
+pub const FLAG_SELF_CLOSING: u32 = 16384u32
+pub const FLAG_ARRAY_PAT: u32 = 32768u32
+
+@derive(Copy)
+pub struct Param {
+    // pattern kind: 0 = ident, 1 = object destructure, 2 = array destructure, 3 = rest ident
+    kind: u8,
+    name_start: u32,
+    name_end: u32,
+    props_start: u32,
+    props_len: u32,
+    default_expr: u32,
+}
+
+@derive(Copy)
+pub struct PatProp {
+    key_start: u32,
+    key_end: u32,
+    local_start: u32,
+    local_end: u32,
+    default_expr: u32,
+    is_rest: bool,
+}
+
+@derive(Copy)
+pub struct ObjEntry {
+    key_start: u32,
+    key_end: u32,
+    value_expr: u32,
+    shorthand: bool,
+    spread: bool,
+    computed: bool,
+}
+
+@derive(Copy)
+pub struct JsxAttr {
+    name_start: u32,
+    name_end: u32,
+    value_expr: u32, // NONE_U32 means boolean true (<Foo disabled />)
+    is_spread: bool,
+}
+
+@derive(Copy)
+pub struct FnInfo {
+    node_id: u32,
+    name_start: u32,
+    name_end: u32,
+    params_start: u32,
+    params_len: u32,
+    body_node: u32,
+    is_arrow: bool,
+    is_export: bool,
+    is_default: bool,
+    is_component: bool,
+    is_hook: bool,
+    is_async: bool,
+    hook_violation: bool,
+    // Span for source region of this top-level decl (for bailout / raw emit)
+    decl_start: u32,
+    decl_end: u32,
+    violation_code: u8, // 0=ok, 1=cond, 2=loop, 3=nested_fn, 4=logical
+}
+
+pub struct Ast {
+    nodes: Vec<Node>,
+    children: Vec<u32>,
+    params: Vec<Param>,
+    pat_props: Vec<PatProp>,
+    obj_entries: Vec<ObjEntry>,
+    jsx_attrs: Vec<JsxAttr>,
+    top_stmts: Vec<u32>,
+    fns: Vec<FnInfo>,
+    has_compiler_runtime_import: bool,
+}
+
+pub fn Ast.new() -> Ast {
+    Ast {
+        nodes: Vec.new<Node>(),
+        children: Vec.new<u32>(),
+        params: Vec.new<Param>(),
+        pat_props: Vec.new<PatProp>(),
+        obj_entries: Vec.new<ObjEntry>(),
+        jsx_attrs: Vec.new<JsxAttr>(),
+        top_stmts: Vec.new<u32>(),
+        fns: Vec.new<FnInfo>(),
+        has_compiler_runtime_import: false,
+    }
+}
+
+pub fn span_text(src: str, start: u32, end: u32) -> view str {
+    if start == NONE_U32 || end == NONE_U32 || end < start { return "" }
+    let s = start.to_u64()
+    let e = end.to_u64()
+    let n = src.len()
+    if s > n || e > n { return "" }
+    src[s..e]
+}
+
+struct Parser {
+    src: view str,
+    bytes: [u8],
+    toks: Vec<Token>,
+    pos: u64,
+    ast: Ast,
+    // Hook rule tracking for the currently parsed top-level component/hook
+    in_cond: u32,
+    in_loop: u32,
+    in_nested_fn: u32,
+    in_logical: u32,
+    in_top_arrow_init: bool,
+    cur_violation: u8,
+}
+
+fn p_cur(p: Parser) -> Token {
+    if p.pos < p.toks.len() { p.toks[p.pos] }
+    else { p.toks[p.toks.len() - 1u64] }
+}
+
+fn p_peek(p: Parser, off: u64) -> Token {
+    let idx = p.pos + off
+    if idx < p.toks.len() { p.toks[idx] }
+    else { p.toks[p.toks.len() - 1u64] }
+}
+
+fn p_kind(p: Parser) -> TokKind {
+    p_cur(p).kind
+}
+
+fn p_adv(mut p: Parser) -> Token {
+    let t = p_cur(p)
+    if p.pos + 1u64 < p.toks.len() {
+        p.pos = p.pos + 1u64
+    }
+    t
+}
+
+fn p_match(mut p: Parser, k: TokKind) -> bool {
+    if p_kind(p) == k {
+        p_adv(mut p)
+        true
+    } else {
+        false
+    }
+}
+
+fn p_eat_semi(mut p: Parser) {
+    if p_kind(p) == TokKind.Semi {
+        let _ = p_adv(mut p)
+    }
+}
+
+fn p_add(mut p: Parser, move n: Node) -> u32 {
+    let id = p.ast.nodes.len().to_u32()
+    p.ast.nodes.push(move n)
+    id
+}
+
+fn p_blank(kind: NodeKind, start: u32, end: u32) -> Node {
+    Node {
+        kind,
+        start,
+        end,
+        a: NONE_U32,
+        b: NONE_U32,
+        c: NONE_U32,
+        d: NONE_U32,
+        name_start: NONE_U32,
+        name_end: NONE_U32,
+        flags: 0u32,
+    }
+}
+
+fn p_text(p: Parser, tok: Token) -> view str {
+    token_text(p.src, tok)
+}
+
+// Re-sync token cursor to the first token whose start >= byte_pos.
+fn p_resync(mut p: Parser, byte_pos: u64) {
+    while p.pos + 1u64 < p.toks.len() && p.toks[p.pos].start.to_u64() < byte_pos {
+        p.pos = p.pos + 1u64
+    }
+}
+
+// Record hook rule violation if inside a conditional, loop, logical, or nested fn.
+fn p_check_hook(mut p: Parser, name: view str) -> bool {
+    if !is_hook_name(name) { return false }
+    if p.cur_violation == 0u8 {
+        if p.in_nested_fn > 0u32 { p.cur_violation = 3u8 }
+        else if p.in_loop > 0u32 { p.cur_violation = 2u8 }
+        else if p.in_cond > 0u32 { p.cur_violation = 1u8 }
+        else if p.in_logical > 0u32 { p.cur_violation = 4u8 }
+    }
+    true
+}
+
+// Skip a TypeScript type annotation starting right after `:`.
+// Stops cleanly at `,`, `)`, `=`, `{`, `;`, `]`, `=>` at nesting depth 0.
+fn p_skip_ts_type(mut p: Parser) {
+    let paren: u32 = 0u32
+    let brace: u32 = 0u32
+    let bracket: u32 = 0u32
+    let angle: u32 = 0u32
+    let last_was_arrow = false
+    while p_kind(p) != TokKind.Eof {
+        let k = p_kind(p)
+        if paren == 0u32 && brace == 0u32 && bracket == 0u32 && angle == 0u32 {
+            if k == TokKind.Comma || k == TokKind.RParen || k == TokKind.Eq
+                || k == TokKind.Semi || k == TokKind.RBracket || k == TokKind.RBrace {
+                break
+            }
+            if k == TokKind.LBrace && !last_was_arrow {
+                // Distinguish object type `{ a: number }` (after `:`, `|`, `&`, `=>`) vs fn body `{`
+                // If previous token was a type atom, `{` starts the function body.
+                break
+            }
+            if k == TokKind.Arrow {
+                // Return type annotation `() => void` vs arrow function body
+                // In TS type positions inside params/ret types, `=>` is part of fn type.
+                last_was_arrow = true
+                p_adv(mut p)
+                continue
+            }
+        }
+        last_was_arrow = false
+        if k == TokKind.LParen { paren = paren + 1u32 }
+        else if k == TokKind.RParen { if paren > 0u32 { paren = paren - 1u32 } }
+        else if k == TokKind.LBrace { brace = brace + 1u32 }
+        else if k == TokKind.RBrace { if brace > 0u32 { brace = brace - 1u32 } }
+        else if k == TokKind.LBracket { bracket = bracket + 1u32 }
+        else if k == TokKind.RBracket { if bracket > 0u32 { bracket = bracket - 1u32 } }
+        else if k == TokKind.Lt { angle = angle + 1u32 }
+        else if k == TokKind.Gt { if angle > 0u32 { angle = angle - 1u32 } }
+        else if k == TokKind.GtEq { if angle > 0u32 { angle = angle - 1u32 } }
+        // In TS return type `function Foo(): JSX.Element {`, stop on `{` when depth == 0 handled above.
+        // For object type `{ x: string }` immediately after `:`, consume it if we're starting type!
+        p_adv(mut p)
+    }
+}
+
+// Skip TS type annotation right after `:`, allowing top-level object type `{ ... }` or tuple `[...]`.
+fn p_skip_ts_type_after_colon(mut p: Parser) {
+    let k = p_kind(p)
+    if k == TokKind.LBrace {
+        p_skip_balanced(mut p, TokKind.LBrace, TokKind.RBrace)
+        // handle union/intersection/array suffix
+        while p_kind(p) == TokKind.Pipe || p_kind(p) == TokKind.Amp || p_kind(p) == TokKind.LBracket {
+            if p_kind(p) == TokKind.LBracket {
+                p_skip_balanced(mut p, TokKind.LBracket, TokKind.RBracket)
+            } else {
+                p_adv(mut p)
+                p_skip_ts_type_after_colon(mut p)
+                return
+            }
+        }
+        return
+    }
+    p_skip_ts_type(mut p)
+}
+
+fn p_skip_balanced(mut p: Parser, open: TokKind, close: TokKind) {
+    if p_kind(p) != open { return }
+    let depth: u32 = 0u32
+    while p_kind(p) != TokKind.Eof {
+        let k = p_kind(p)
+        if k == open { depth = depth + 1u32 }
+        else if k == close {
+            depth = depth - 1u32
+            p_adv(mut p)
+            if depth == 0u32 { break }
+            continue
+        }
+        p_adv(mut p)
+    }
+}
+
+// Skip TS generic type parameter list `<T, U extends V = W>`.
+fn p_skip_ts_generics(mut p: Parser) {
+    if p_kind(p) != TokKind.Lt { return }
+    let depth: u32 = 0u32
+    while p_kind(p) != TokKind.Eof {
+        let k = p_kind(p)
+        if k == TokKind.Lt { depth = depth + 1u32 }
+        else if k == TokKind.Gt {
+            depth = depth - 1u32
+            p_adv(mut p)
+            if depth == 0u32 { break }
+            continue
+        }
+        p_adv(mut p)
+    }
+}
+
+// Speculatively check if `<...>` at current position looks like TS call type args `fn<T>(...)`
+fn p_looks_like_ts_call_args(p: Parser) -> bool {
+    if p_kind(p) != TokKind.Lt { return false }
+    let i = p.pos + 1u64
+    let depth: u32 = 1u32
+    let n = p.toks.len()
+    while i < n && depth > 0u32 {
+        let k = p.toks[i].kind
+        if k == TokKind.Lt { depth = depth + 1u32 }
+        else if k == TokKind.Gt { depth = depth - 1u32 }
+        else if k == TokKind.Semi || k == TokKind.LBrace || k == TokKind.RBrace || k == TokKind.KwReturn {
+            return false
+        }
+        i = i + 1u64
+    }
+    if depth != 0u32 || i >= n { return false }
+    p.toks[i].kind == TokKind.LParen
+}
+
+// Speculatively check if `(` starts an arrow function parameter list `(params) (: Type)? =>`
+fn p_looks_like_arrow(p: Parser) -> bool {
+    if p_kind(p) != TokKind.LParen { return false }
+    let i = p.pos
+    let n = p.toks.len()
+    let depth: u32 = 0u32
+    while i < n {
+        let k = p.toks[i].kind
+        if k == TokKind.LParen { depth = depth + 1u32 }
+        else if k == TokKind.RParen {
+            depth = depth - 1u32
+            if depth == 0u32 {
+                i = i + 1u64
+                break
+            }
+        }
+        i = i + 1u64
+    }
+    if depth != 0u32 || i >= n { return false }
+    if p.toks[i].kind == TokKind.Arrow { return true }
+    if p.toks[i].kind == TokKind.Colon {
+        // Skip optional return type annotation looking for `=>`
+        let pd: u32 = 0u32
+        let bd: u32 = 0u32
+        let br: u32 = 0u32
+        let ad: u32 = 0u32
+        i = i + 1u64
+        while i < n {
+            let k = p.toks[i].kind
+            if pd == 0u32 && bd == 0u32 && br == 0u32 && ad == 0u32 {
+                if k == TokKind.Arrow { return true }
+                if k == TokKind.Semi || k == TokKind.Comma || k == TokKind.RParen { return false }
+                if k == TokKind.LBrace {
+                    // Could be object return type `{ a: number }` before `=>`
+                    bd = 1u32
+                    i = i + 1u64
+                    continue
+                }
+            }
+            if k == TokKind.LParen { pd = pd + 1u32 }
+            else if k == TokKind.RParen { if pd > 0u32 { pd = pd - 1u32 } }
+            else if k == TokKind.LBrace { bd = bd + 1u32 }
+            else if k == TokKind.RBrace { if bd > 0u32 { bd = bd - 1u32 } }
+            else if k == TokKind.LBracket { br = br + 1u32 }
+            else if k == TokKind.RBracket { if br > 0u32 { br = br - 1u32 } }
+            else if k == TokKind.Lt { ad = ad + 1u32 }
+            else if k == TokKind.Gt { if ad > 0u32 { ad = ad - 1u32 } }
+            i = i + 1u64
+        }
+    }
+    false
+}
+
+fn p_parse_param_list(mut p: Parser) -> (u32, u32) {
+    let tmp_params = Vec.new<Param>()
+    if !p_match(mut p, TokKind.LParen) {
+        return (0u32, 0u32)
+    }
+    while p_kind(p) != TokKind.RParen && p_kind(p) != TokKind.Eof {
+        let k = p_kind(p)
+        if k == TokKind.Spread {
+            p_adv(mut p)
+            let name_tok = p_adv(mut p)
+            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+            tmp_params.push(Param {
+                kind: 3u8,
+                name_start: name_tok.start,
+                name_end: name_tok.start + name_tok.len,
+                props_start: 0u32,
+                props_len: 0u32,
+                default_expr: NONE_U32,
+            })
+        } else if k == TokKind.LBrace {
+            // Object destructuring param: { a, b = 1, c: alias, ...rest }: Props
+            p_adv(mut p)
+            let tmp_props = Vec.new<PatProp>()
+            while p_kind(p) != TokKind.RBrace && p_kind(p) != TokKind.Eof {
+                if p_match(mut p, TokKind.Spread) {
+                    let rt = p_adv(mut p)
+                    tmp_props.push(PatProp {
+                        key_start: rt.start,
+                        key_end: rt.start + rt.len,
+                        local_start: rt.start,
+                        local_end: rt.start + rt.len,
+                        default_expr: NONE_U32,
+                        is_rest: true,
+                    })
+                } else {
+                    let kt = p_adv(mut p)
+                    let ks = kt.start
+                    let ke = kt.start + kt.len
+                    let ls = ks
+                    let le = ke
+                    if p_match(mut p, TokKind.Colon) {
+                        let lt = p_adv(mut p)
+                        ls = lt.start
+                        le = lt.start + lt.len
+                    }
+                    let def_e = NONE_U32
+                    if p_match(mut p, TokKind.Eq) {
+                        def_e = p_parse_assign(mut p)
+                    }
+                    tmp_props.push(PatProp {
+                        key_start: ks,
+                        key_end: ke,
+                        local_start: ls,
+                        local_end: le,
+                        default_expr: def_e,
+                        is_rest: false,
+                    })
+                }
+                if !p_match(mut p, TokKind.Comma) { break }
+            }
+            p_match(mut p, TokKind.RBrace)
+            let ps = p.ast.pat_props.len().to_u32()
+            let pl = tmp_props.len().to_u32()
+            for pp in move tmp_props {
+                p.ast.pat_props.push(move pp)
+            }
+            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+            let def_e = NONE_U32
+            if p_match(mut p, TokKind.Eq) {
+                def_e = p_parse_assign(mut p)
+            }
+            tmp_params.push(Param {
+                kind: 1u8,
+                name_start: NONE_U32,
+                name_end: NONE_U32,
+                props_start: ps,
+                props_len: pl,
+                default_expr: def_e,
+            })
+        } else if k == TokKind.LBracket {
+            // Array destructuring param: [a, b]
+            p_adv(mut p)
+            let tmp_props = Vec.new<PatProp>()
+            while p_kind(p) != TokKind.RBracket && p_kind(p) != TokKind.Eof {
+                if p_kind(p) == TokKind.Comma {
+                    p_adv(mut p)
+                    continue
+                }
+                let lt = p_adv(mut p)
+                let def_e = NONE_U32
+                if p_match(mut p, TokKind.Eq) {
+                    def_e = p_parse_assign(mut p)
+                }
+                tmp_props.push(PatProp {
+                    key_start: lt.start,
+                    key_end: lt.start + lt.len,
+                    local_start: lt.start,
+                    local_end: lt.start + lt.len,
+                    default_expr: def_e,
+                    is_rest: false,
+                })
+                if !p_match(mut p, TokKind.Comma) { break }
+            }
+            p_match(mut p, TokKind.RBracket)
+            let ps = p.ast.pat_props.len().to_u32()
+            let pl = tmp_props.len().to_u32()
+            for pp in move tmp_props {
+                p.ast.pat_props.push(move pp)
+            }
+            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+            tmp_params.push(Param {
+                kind: 2u8,
+                name_start: NONE_U32,
+                name_end: NONE_U32,
+                props_start: ps,
+                props_len: pl,
+                default_expr: NONE_U32,
+            })
+        } else {
+            let nt = p_adv(mut p)
+            p_match(mut p, TokKind.Question)
+            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+            let def_e = NONE_U32
+            if p_match(mut p, TokKind.Eq) {
+                def_e = p_parse_assign(mut p)
+            }
+            tmp_params.push(Param {
+                kind: 0u8,
+                name_start: nt.start,
+                name_end: nt.start + nt.len,
+                props_start: 0u32,
+                props_len: 0u32,
+                default_expr: def_e,
+            })
+        }
+        if !p_match(mut p, TokKind.Comma) { break }
+    }
+    p_match(mut p, TokKind.RParen)
+    let start = p.ast.params.len().to_u32()
+    let len = tmp_params.len().to_u32()
+    for pr in move tmp_params {
+        p.ast.params.push(move pr)
+    }
+    (start, len)
+}
+
+fn p_parse_jsx_tag_name(mut p: Parser) -> (u32, u32) {
+    let first = p_adv(mut p)
+    let start = first.start
+    let end = first.start + first.len
+    while p_kind(p) == TokKind.Dot || p_kind(p) == TokKind.Minus {
+        p_adv(mut p)
+        let part = p_adv(mut p)
+        end = part.start + part.len
+    }
+    (start, end)
+}
+
+fn p_parse_jsx_attr_name(mut p: Parser) -> (u32, u32) {
+    let first = p_adv(mut p)
+    let start = first.start
+    let end = first.start + first.len
+    while p_kind(p) == TokKind.Minus || p_kind(p) == TokKind.Colon {
+        p_adv(mut p)
+        let part = p_adv(mut p)
+        end = part.start + part.len
+    }
+    (start, end)
+}
+
+fn p_parse_jsx(mut p: Parser) -> u32 {
+    let open = p_adv(mut p) // `<`
+    let start = open.start
+    // Fragment <>...</>
+    if p_kind(p) == TokKind.Gt {
+        p_adv(mut p)
+        let kids = p_parse_jsx_children(mut p)
+        if p_kind(p) == TokKind.LtSlash {
+            p_adv(mut p)
+            p_match(mut p, TokKind.Gt)
+        }
+        let end = p_cur(p).start
+        let ks = p.ast.children.len().to_u32()
+        let kl = kids.len().to_u32()
+        for k in move kids { p.ast.children.push(k) }
+        let n = p_blank(NodeKind.JsxFragment, start, end)
+        n.c = ks
+        n.d = kl
+        return p_add(mut p, move n)
+    }
+
+    let (ts, te) = p_parse_jsx_tag_name(mut p)
+    let tag_s: view str = span_text(p.src, ts, te)
+    let is_comp = is_jsx_component_tag(tag_s)
+
+    let tmp_attrs = Vec.new<JsxAttr>()
+    while p_kind(p) != TokKind.Gt && p_kind(p) != TokKind.SlashGt && p_kind(p) != TokKind.Eof {
+        if p_kind(p) == TokKind.LBrace {
+            // Spread attribute {...props}
+            p_adv(mut p)
+            p_match(mut p, TokKind.Spread)
+            let expr = p_parse_assign(mut p)
+            p_match(mut p, TokKind.RBrace)
+            tmp_attrs.push(JsxAttr {
+                name_start: NONE_U32,
+                name_end: NONE_U32,
+                value_expr: expr,
+                is_spread: true,
+            })
+        } else {
+            let (ns, ne) = p_parse_jsx_attr_name(mut p)
+            let val = NONE_U32
+            if p_match(mut p, TokKind.Eq) {
+                if p_kind(p) == TokKind.Str {
+                    let st = p_adv(mut p)
+                    val = p_add(mut p, p_blank(NodeKind.Str, st.start, st.start + st.len))
+                } else if p_match(mut p, TokKind.LBrace) {
+                    val = p_parse_assign(mut p)
+                    p_match(mut p, TokKind.RBrace)
+                }
+            }
+            tmp_attrs.push(JsxAttr {
+                name_start: ns,
+                name_end: ne,
+                value_expr: val,
+                is_spread: false,
+            })
+        }
+    }
+
+    let attrs_start = p.ast.jsx_attrs.len().to_u32()
+    let attrs_len = tmp_attrs.len().to_u32()
+    for a in move tmp_attrs { p.ast.jsx_attrs.push(move a) }
+
+    if p_kind(p) == TokKind.SlashGt {
+        let close = p_adv(mut p)
+        let n = p_blank(NodeKind.JsxElement, start, close.start + close.len)
+        n.name_start = ts
+        n.name_end = te
+        n.a = attrs_start
+        n.b = attrs_len
+        n.c = 0u32
+        n.d = 0u32
+        n.flags = FLAG_SELF_CLOSING
+        if is_comp { n.flags = n.flags + FLAG_IS_COMPONENT }
+        return p_add(mut p, move n)
+    }
+
+    // Consume `>` and parse children directly from source bytes.
+    let gt = p_adv(mut p)
+    let after_gt = (gt.start + gt.len).to_u64()
+    p_resync(mut p, after_gt)
+    let kids = p_parse_jsx_children_from(mut p, after_gt)
+
+    // Consume closing `</tag>`
+    let end = p_cur(p).start
+    if p_kind(p) == TokKind.LtSlash {
+        p_adv(mut p)
+        if p_kind(p) != TokKind.Gt {
+            p_parse_jsx_tag_name(mut p)
+        }
+        let cgt = p_cur(p)
+        if p_match(mut p, TokKind.Gt) {
+            end = cgt.start + cgt.len
+        }
+    }
+
+    let ks = p.ast.children.len().to_u32()
+    let kl = kids.len().to_u32()
+    for k in move kids { p.ast.children.push(k) }
+
+    let n = p_blank(NodeKind.JsxElement, start, end)
+    n.name_start = ts
+    n.name_end = te
+    n.a = attrs_start
+    n.b = attrs_len
+    n.c = ks
+    n.d = kl
+    if is_comp { n.flags = FLAG_IS_COMPONENT }
+    p_add(mut p, move n)
+}
+
+fn p_parse_jsx_children(mut p: Parser) -> Vec<u32> {
+    let start_pos = p_cur(p).start.to_u64()
+    p_parse_jsx_children_from(mut p, start_pos)
+}
+
+fn p_parse_jsx_children_from(mut p: Parser, start_pos: u64) -> Vec<u32> {
+    let kids = Vec.new<u32>()
+    let n = p.bytes.len()
+    let i = start_pos
+
+    while i < n {
+        // Closing tag `</`
+        if p.bytes[i] == 60u8 && i + 1u64 < n && p.bytes[i + 1u64] == 47u8 {
+            p_resync(mut p, i)
+            break
+        }
+        if p.bytes[i] == 60u8 {
+            // Nested JSX element/fragment
+            p_resync(mut p, i)
+            let child = p_parse_jsx(mut p)
+            kids.push(child)
+            // Advance byte pointer to end of parsed child node
+            i = p.ast.nodes[child.to_u64()].end.to_u64()
+        } else if p.bytes[i] == 123u8 {
+            // JSX expression `{expr}` or comment `{/* ... */}`
+            p_resync(mut p, i)
+            let lb = p_adv(mut p)
+            if p_kind(p) != TokKind.RBrace {
+                let expr = p_parse_assign(mut p)
+                let rb = p_cur(p)
+                p_match(mut p, TokKind.RBrace)
+                let en = p_blank(NodeKind.JsxExpr, lb.start, rb.start + rb.len)
+                en.a = expr
+                kids.push(p_add(mut p, move en))
+                i = (rb.start + rb.len).to_u64()
+            } else {
+                let rb = p_adv(mut p)
+                i = (rb.start + rb.len).to_u64()
+            }
+        } else {
+            // Raw JSX text until `<` or `{`
+            let ts = i
+            while i < n && p.bytes[i] != 60u8 && p.bytes[i] != 123u8 {
+                i = i + 1u64
+            }
+            // Skip pure whitespace containing a newline (standard JSX rule)
+            let has_non_ws = false
+            let j = ts
+            while j < i {
+                let c = p.bytes[j]
+                if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+                    has_non_ws = true
+                    break
+                }
+                j = j + 1u64
+            }
+            if has_non_ws {
+                kids.push(p_add(mut p, p_blank(NodeKind.JsxText, ts.to_u32(), i.to_u32())))
+            }
+        }
+    }
+    kids
+}
+
+fn p_parse_primary(mut p: Parser) -> u32 {
+    let tok = p_cur(p)
+    let k = tok.kind
+    if k == TokKind.Ident {
+        // Single-param arrow: x => ...
+        if p_peek(p, 1u64).kind == TokKind.Arrow {
+            return p_parse_single_arrow(mut p)
+        }
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Ident, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.Num {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Num, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.Str {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Str, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.Template {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Template, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.KwTrue {
+        p_adv(mut p)
+        let n = p_blank(NodeKind.Bool, tok.start, tok.start + tok.len)
+        n.flags = FLAG_BOOL_TRUE
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwFalse {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Bool, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.KwNull {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Null, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.KwUndefined {
+        p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.Undefined, tok.start, tok.start + tok.len))
+    }
+    if k == TokKind.KwAsync {
+        if p_peek(p, 1u64).kind == TokKind.LParen || p_peek(p, 1u64).kind == TokKind.Ident {
+            p_adv(mut p)
+            if p_kind(p) == TokKind.Ident && p_peek(p, 1u64).kind == TokKind.Arrow {
+                let id = p_parse_single_arrow(mut p)
+                p.ast.nodes[id.to_u64()].flags = p.ast.nodes[id.to_u64()].flags + FLAG_ASYNC
+                return id
+            }
+            let id = p_parse_arrow(mut p)
+            p.ast.nodes[id.to_u64()].flags = p.ast.nodes[id.to_u64()].flags + FLAG_ASYNC
+            return id
+        }
+    }
+    if k == TokKind.LParen {
+        if p_looks_like_arrow(p) {
+            return p_parse_arrow(mut p)
+        }
+        p_adv(mut p)
+        let e = p_parse_assign(mut p)
+        p_match(mut p, TokKind.RParen)
+        return e
+    }
+    if k == TokKind.LBracket {
+        return p_parse_array(mut p)
+    }
+    if k == TokKind.LBrace {
+        return p_parse_object(mut p)
+    }
+    if k == TokKind.Lt {
+        return p_parse_jsx(mut p)
+    }
+    if k == TokKind.KwFunction {
+        // Inline function expression treated like arrow fn node for simplicity
+        let fn_tok = p_adv(mut p)
+        let name_s = NONE_U32
+        let name_e = NONE_U32
+        if p_kind(p) == TokKind.Ident {
+            let nt = p_adv(mut p)
+            name_s = nt.start
+            name_e = nt.start + nt.len
+        }
+        p_skip_ts_generics(mut p)
+        let (ps, pl) = p_parse_param_list(mut p)
+        if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+        p.in_nested_fn = p.in_nested_fn + 1u32
+        let body = p_parse_block(mut p)
+        p.in_nested_fn = p.in_nested_fn - 1u32
+        let end = p.ast.nodes[body.to_u64()].end
+        let n = p_blank(NodeKind.ArrowFn, fn_tok.start, end)
+        n.a = ps
+        n.b = pl
+        n.c = body
+        n.name_start = name_s
+        n.name_end = name_e
+        n.flags = FLAG_BLOCK_BODY
+        return p_add(mut p, move n)
+    }
+    // Fallback: advance one token to guarantee forward progress
+    p_adv(mut p)
+    p_add(mut p, p_blank(NodeKind.Ident, tok.start, tok.start + tok.len))
+}
+
+fn p_parse_single_arrow(mut p: Parser) -> u32 {
+    let nt = p_adv(mut p)
+    p_match(mut p, TokKind.Arrow)
+    let ps = p.ast.params.len().to_u32()
+    p.ast.params.push(Param {
+        kind: 0u8,
+        name_start: nt.start,
+        name_end: nt.start + nt.len,
+        props_start: 0u32,
+        props_len: 0u32,
+        default_expr: NONE_U32,
+    })
+    p.in_nested_fn = p.in_nested_fn + 1u32
+    let is_block = p_kind(p) == TokKind.LBrace
+    let body = if is_block { p_parse_block(mut p) } else { p_parse_assign(mut p) }
+    p.in_nested_fn = p.in_nested_fn - 1u32
+    let end = p.ast.nodes[body.to_u64()].end
+    let n = p_blank(NodeKind.ArrowFn, nt.start, end)
+    n.a = ps
+    n.b = 1u32
+    n.c = body
+    if is_block { n.flags = FLAG_BLOCK_BODY }
+    p_add(mut p, move n)
+}
+
+fn p_parse_arrow(mut p: Parser) -> u32 {
+    let start = p_cur(p).start
+    let is_top = p.in_top_arrow_init
+    p.in_top_arrow_init = false
+    p_skip_ts_generics(mut p)
+    let (ps, pl) = p_parse_param_list(mut p)
+    if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+    p_match(mut p, TokKind.Arrow)
+    if !is_top { p.in_nested_fn = p.in_nested_fn + 1u32 }
+    let is_block = p_kind(p) == TokKind.LBrace
+    let body = if is_block { p_parse_block(mut p) } else { p_parse_assign(mut p) }
+    if !is_top { p.in_nested_fn = p.in_nested_fn - 1u32 }
+    let end = p.ast.nodes[body.to_u64()].end
+    let n = p_blank(NodeKind.ArrowFn, start, end)
+    n.a = ps
+    n.b = pl
+    n.c = body
+    if is_block { n.flags = FLAG_BLOCK_BODY }
+    p_add(mut p, move n)
+}
+
+fn p_parse_array(mut p: Parser) -> u32 {
+    let lb = p_adv(mut p)
+    let kids = Vec.new<u32>()
+    while p_kind(p) != TokKind.RBracket && p_kind(p) != TokKind.Eof {
+        if p_kind(p) == TokKind.Spread {
+            let sp = p_adv(mut p)
+            let inner = p_parse_assign(mut p)
+            let sn = p_blank(NodeKind.SpreadExpr, sp.start, p.ast.nodes[inner.to_u64()].end)
+            sn.a = inner
+            kids.push(p_add(mut p, move sn))
+        } else {
+            kids.push(p_parse_assign(mut p))
+        }
+        if !p_match(mut p, TokKind.Comma) { break }
+    }
+    let rb = p_cur(p)
+    p_match(mut p, TokKind.RBracket)
+    let ks = p.ast.children.len().to_u32()
+    let kl = kids.len().to_u32()
+    for k in move kids { p.ast.children.push(k) }
+    let n = p_blank(NodeKind.ArrayExpr, lb.start, rb.start + rb.len)
+    n.a = ks
+    n.b = kl
+    p_add(mut p, move n)
+}
+
+fn p_parse_object(mut p: Parser) -> u32 {
+    let lb = p_adv(mut p)
+    let entries = Vec.new<ObjEntry>()
+    while p_kind(p) != TokKind.RBrace && p_kind(p) != TokKind.Eof {
+        if p_match(mut p, TokKind.Spread) {
+            let val = p_parse_assign(mut p)
+            entries.push(ObjEntry {
+                key_start: NONE_U32,
+                key_end: NONE_U32,
+                value_expr: val,
+                shorthand: false,
+                spread: true,
+                computed: false,
+            })
+        } else if p_match(mut p, TokKind.LBracket) {
+            let key_expr = p_parse_assign(mut p)
+            p_match(mut p, TokKind.RBracket)
+            p_match(mut p, TokKind.Colon)
+            let val = p_parse_assign(mut p)
+            let kn = p.ast.nodes[key_expr.to_u64()]
+            entries.push(ObjEntry {
+                key_start: kn.start,
+                key_end: kn.end,
+                value_expr: val,
+                shorthand: false,
+                spread: false,
+                computed: true,
+            })
+        } else {
+            let kt = p_adv(mut p)
+            if p_match(mut p, TokKind.Colon) {
+                let val = p_parse_assign(mut p)
+                entries.push(ObjEntry {
+                    key_start: kt.start,
+                    key_end: kt.start + kt.len,
+                    value_expr: val,
+                    shorthand: false,
+                    spread: false,
+                    computed: false,
+                })
+            } else {
+                // Shorthand property `{ a }`
+                let val = p_add(mut p, p_blank(NodeKind.Ident, kt.start, kt.start + kt.len))
+                entries.push(ObjEntry {
+                    key_start: kt.start,
+                    key_end: kt.start + kt.len,
+                    value_expr: val,
+                    shorthand: true,
+                    spread: false,
+                    computed: false,
+                })
+            }
+        }
+        if !p_match(mut p, TokKind.Comma) { break }
+    }
+    let rb = p_cur(p)
+    p_match(mut p, TokKind.RBrace)
+    let es = p.ast.obj_entries.len().to_u32()
+    let el = entries.len().to_u32()
+    for e in move entries { p.ast.obj_entries.push(move e) }
+    let n = p_blank(NodeKind.ObjectExpr, lb.start, rb.start + rb.len)
+    n.a = es
+    n.b = el
+    p_add(mut p, move n)
+}
+
+fn p_parse_postfix(mut p: Parser) -> u32 {
+    let expr = p_parse_primary(mut p)
+    loop {
+        let k = p_kind(p)
+        if k == TokKind.Dot || k == TokKind.QuestionDot {
+            let opt = k == TokKind.QuestionDot
+            p_adv(mut p)
+            if opt && p_kind(p) == TokKind.LParen {
+                let args = p_parse_arg_list(mut p)
+                let end = p_cur(p).start
+                let as_ = p.ast.children.len().to_u32()
+                let al = args.len().to_u32()
+                for a in move args { p.ast.children.push(a) }
+                let n = p_blank(NodeKind.Call, p.ast.nodes[expr.to_u64()].start, end)
+                n.a = expr
+                n.b = as_
+                n.c = al
+                n.flags = FLAG_OPTIONAL
+                expr = p_add(mut p, move n)
+            } else if opt && p_kind(p) == TokKind.LBracket {
+                p_adv(mut p)
+                let idx = p_parse_assign(mut p)
+                let rb = p_cur(p)
+                p_match(mut p, TokKind.RBracket)
+                let n = p_blank(NodeKind.Computed, p.ast.nodes[expr.to_u64()].start, rb.start + rb.len)
+                n.a = expr
+                n.b = idx
+                n.flags = FLAG_OPTIONAL
+                expr = p_add(mut p, move n)
+            } else {
+                let prop = p_adv(mut p)
+                let n = p_blank(NodeKind.Member, p.ast.nodes[expr.to_u64()].start, prop.start + prop.len)
+                n.a = expr
+                n.name_start = prop.start
+                n.name_end = prop.start + prop.len
+                if opt { n.flags = FLAG_OPTIONAL }
+                expr = p_add(mut p, move n)
+            }
+        } else if k == TokKind.LBracket {
+            p_adv(mut p)
+            let idx = p_parse_assign(mut p)
+            let rb = p_cur(p)
+            p_match(mut p, TokKind.RBracket)
+            let n = p_blank(NodeKind.Computed, p.ast.nodes[expr.to_u64()].start, rb.start + rb.len)
+            n.a = expr
+            n.b = idx
+            expr = p_add(mut p, move n)
+        } else if k == TokKind.Lt && p_looks_like_ts_call_args(p) {
+            // Strip TS generic call args: useState<number>(0) -> useState(0)
+            p_skip_ts_generics(mut p)
+        } else if k == TokKind.LParen {
+            let args = p_parse_arg_list(mut p)
+            let end = p_cur(p).start
+            let as_ = p.ast.children.len().to_u32()
+            let al = args.len().to_u32()
+            for a in move args { p.ast.children.push(a) }
+            let is_hk = false
+            let cn = p.ast.nodes[expr.to_u64()]
+            if cn.kind == NodeKind.Ident {
+                let cname_is_hook = is_hook_name(span_text(p.src, cn.start, cn.end))
+                if cname_is_hook {
+                    is_hk = true
+                    if p.cur_violation == 0u8 {
+                        if p.in_nested_fn > 0u32 { p.cur_violation = 3u8 }
+                        else if p.in_loop > 0u32 { p.cur_violation = 2u8 }
+                        else if p.in_cond > 0u32 { p.cur_violation = 1u8 }
+                        else if p.in_logical > 0u32 { p.cur_violation = 4u8 }
+                    }
+                }
+            }
+            let n = p_blank(NodeKind.Call, cn.start, end)
+            n.a = expr
+            n.b = as_
+            n.c = al
+            if is_hk { n.flags = FLAG_IS_HOOK_CALL }
+            expr = p_add(mut p, move n)
+        } else if k == TokKind.PlusPlus || k == TokKind.MinusMinus {
+            let op = p_adv(mut p)
+            let n = p_blank(NodeKind.Postfix, p.ast.nodes[expr.to_u64()].start, op.start + op.len)
+            n.a = expr
+            n.name_start = op.start
+            n.name_end = op.start + op.len
+            expr = p_add(mut p, move n)
+        } else if k == TokKind.KwAs {
+            // Strip TypeScript `as Type` assertion
+            p_adv(mut p)
+            p_skip_ts_type_after_colon(mut p)
+        } else if k == TokKind.Bang {
+            // Strip TypeScript non-null assertion `x!`
+            let _ = p_adv(mut p)
+        } else {
+            break
+        }
+    }
+    expr
+}
+
+fn p_parse_arg_list(mut p: Parser) -> Vec<u32> {
+    let args = Vec.new<u32>()
+    if !p_match(mut p, TokKind.LParen) { return args }
+    while p_kind(p) != TokKind.RParen && p_kind(p) != TokKind.Eof {
+        if p_kind(p) == TokKind.Spread {
+            let sp = p_adv(mut p)
+            let inner = p_parse_assign(mut p)
+            let sn = p_blank(NodeKind.SpreadExpr, sp.start, p.ast.nodes[inner.to_u64()].end)
+            sn.a = inner
+            args.push(p_add(mut p, move sn))
+        } else {
+            args.push(p_parse_assign(mut p))
+        }
+        if !p_match(mut p, TokKind.Comma) { break }
+    }
+    p_match(mut p, TokKind.RParen)
+    args
+}
+
+fn p_parse_unary(mut p: Parser) -> u32 {
+    let k = p_kind(p)
+    if k == TokKind.Bang || k == TokKind.Minus || k == TokKind.Plus || k == TokKind.Tilde
+        || k == TokKind.KwTypeof || k == TokKind.KwVoid || k == TokKind.KwAwait
+        || k == TokKind.PlusPlus || k == TokKind.MinusMinus {
+        let op = p_adv(mut p)
+        let arg = p_parse_unary(mut p)
+        let end = p.ast.nodes[arg.to_u64()].end
+        let n = p_blank(NodeKind.Unary, op.start, end)
+        n.a = arg
+        n.name_start = op.start
+        n.name_end = op.start + op.len
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwNew {
+        let kw = p_adv(mut p)
+        let callee = p_parse_postfix(mut p)
+        let end = p.ast.nodes[callee.to_u64()].end
+        let n = p_blank(NodeKind.NewExpr, kw.start, end)
+        n.a = callee
+        return p_add(mut p, move n)
+    }
+    p_parse_postfix(mut p)
+}
+
+fn p_bin_prec(k: TokKind) -> u8 {
+    match k {
+        TokKind.PipePipe => 1u8,
+        TokKind.Nullish => 1u8,
+        TokKind.AmpAmp => 2u8,
+        TokKind.Pipe => 3u8,
+        TokKind.Caret => 4u8,
+        TokKind.Amp => 5u8,
+        TokKind.EqEq => 6u8,
+        TokKind.EqEqEq => 6u8,
+        TokKind.BangEq => 6u8,
+        TokKind.BangEqEq => 6u8,
+        TokKind.Lt => 7u8,
+        TokKind.LtEq => 7u8,
+        TokKind.Gt => 7u8,
+        TokKind.GtEq => 7u8,
+        TokKind.KwIn => 7u8,
+        TokKind.Plus => 8u8,
+        TokKind.Minus => 8u8,
+        TokKind.Star => 9u8,
+        TokKind.Slash => 9u8,
+        TokKind.Percent => 9u8,
+        _ => 0u8,
+    }
+}
+
+fn p_parse_binary(mut p: Parser, min_prec: u8) -> u32 {
+    let left = p_parse_unary(mut p)
+    loop {
+        let k = p_kind(p)
+        let prec = p_bin_prec(k)
+        if prec == 0u8 || prec < min_prec { break }
+        let op = p_adv(mut p)
+        let is_log = k == TokKind.AmpAmp || k == TokKind.PipePipe || k == TokKind.Nullish
+        if is_log { p.in_logical = p.in_logical + 1u32 }
+        let right = p_parse_binary(mut p, prec + 1u8)
+        if is_log { p.in_logical = p.in_logical - 1u32 }
+        let ls = p.ast.nodes[left.to_u64()].start
+        let re = p.ast.nodes[right.to_u64()].end
+        let n = p_blank(NodeKind.Binary, ls, re)
+        n.a = left
+        n.b = right
+        n.name_start = op.start
+        n.name_end = op.start + op.len
+        left = p_add(mut p, move n)
+    }
+    left
+}
+
+fn p_parse_ternary(mut p: Parser) -> u32 {
+    let cond = p_parse_binary(mut p, 1u8)
+    if p_match(mut p, TokKind.Question) {
+        p.in_cond = p.in_cond + 1u32
+        let cons = p_parse_assign(mut p)
+        p_match(mut p, TokKind.Colon)
+        let alt = p_parse_assign(mut p)
+        p.in_cond = p.in_cond - 1u32
+        let ls = p.ast.nodes[cond.to_u64()].start
+        let re = p.ast.nodes[alt.to_u64()].end
+        let n = p_blank(NodeKind.Ternary, ls, re)
+        n.a = cond
+        n.b = cons
+        n.c = alt
+        return p_add(mut p, move n)
+    }
+    cond
+}
+
+fn p_parse_assign(mut p: Parser) -> u32 {
+    let left = p_parse_ternary(mut p)
+    let k = p_kind(p)
+    if k == TokKind.Eq || k == TokKind.PlusEq || k == TokKind.MinusEq || k == TokKind.StarEq || k == TokKind.SlashEq {
+        let op = p_adv(mut p)
+        let right = p_parse_assign(mut p)
+        let ls = p.ast.nodes[left.to_u64()].start
+        let re = p.ast.nodes[right.to_u64()].end
+        let n = p_blank(NodeKind.Assign, ls, re)
+        n.a = left
+        n.b = right
+        n.name_start = op.start
+        n.name_end = op.start + op.len
+        return p_add(mut p, move n)
+    }
+    left
+}
+
+fn p_parse_block(mut p: Parser) -> u32 {
+    let lb = p_cur(p)
+    if !p_match(mut p, TokKind.LBrace) {
+        return p_add(mut p, p_blank(NodeKind.EmptyStmt, lb.start, lb.start))
+    }
+    let stmts = Vec.new<u32>()
+    while p_kind(p) != TokKind.RBrace && p_kind(p) != TokKind.Eof {
+        stmts.push(p_parse_stmt(mut p))
+    }
+    let rb = p_cur(p)
+    p_match(mut p, TokKind.RBrace)
+    let ss = p.ast.children.len().to_u32()
+    let sl = stmts.len().to_u32()
+    for s in move stmts { p.ast.children.push(s) }
+    let n = p_blank(NodeKind.BlockStmt, lb.start, rb.start + rb.len)
+    n.a = ss
+    n.b = sl
+    p_add(mut p, move n)
+}
+
+fn p_parse_var_decl(mut p: Parser, export_flags: u32) -> u32 {
+    let kw = p_adv(mut p)
+    let start = kw.start
+    let flags = export_flags
+    if kw.kind == TokKind.KwConst { flags = flags + FLAG_CONST }
+    else if kw.kind == TokKind.KwLet { flags = flags + FLAG_LET }
+
+    let k = p_kind(p)
+    if k == TokKind.LBrace || k == TokKind.LBracket {
+        let is_arr = k == TokKind.LBracket
+        if is_arr { flags = flags + FLAG_ARRAY_PAT }
+        p_adv(mut p)
+        let close = if is_arr { TokKind.RBracket } else { TokKind.RBrace }
+        let tmp_props = Vec.new<PatProp>()
+        while p_kind(p) != close && p_kind(p) != TokKind.Eof {
+            if p_kind(p) == TokKind.Comma {
+                p_adv(mut p)
+                continue
+            }
+            if p_match(mut p, TokKind.Spread) {
+                let rt = p_adv(mut p)
+                tmp_props.push(PatProp {
+                    key_start: rt.start,
+                    key_end: rt.start + rt.len,
+                    local_start: rt.start,
+                    local_end: rt.start + rt.len,
+                    default_expr: NONE_U32,
+                    is_rest: true,
+                })
+            } else {
+                let kt = p_adv(mut p)
+                let ks = kt.start
+                let ke = kt.start + kt.len
+                let ls = ks
+                let le = ke
+                if !is_arr && p_match(mut p, TokKind.Colon) {
+                    let lt = p_adv(mut p)
+                    ls = lt.start
+                    le = lt.start + lt.len
+                }
+                let def_e = NONE_U32
+                if p_match(mut p, TokKind.Eq) {
+                    def_e = p_parse_assign(mut p)
+                }
+                tmp_props.push(PatProp {
+                    key_start: ks,
+                    key_end: ke,
+                    local_start: ls,
+                    local_end: le,
+                    default_expr: def_e,
+                    is_rest: false,
+                })
+            }
+            if !p_match(mut p, TokKind.Comma) { break }
+        }
+        p_match(mut p, close)
+        if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+        let init = NONE_U32
+        if p_match(mut p, TokKind.Eq) {
+            init = p_parse_assign(mut p)
+        }
+        let end = p_cur(p).start
+        p_eat_semi(mut p)
+        let ps = p.ast.pat_props.len().to_u32()
+        let pl = tmp_props.len().to_u32()
+        for pp in move tmp_props { p.ast.pat_props.push(move pp) }
+        let n = p_blank(NodeKind.VarDecl, start, end)
+        n.a = ps
+        n.b = pl
+        n.c = init
+        n.flags = flags + FLAG_SHORTHAND // reuse flag bit to mark destructuring VarDecl
+        return p_add(mut p, move n)
+    }
+
+    let nt = p_adv(mut p)
+    if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+    let init = NONE_U32
+    if p_match(mut p, TokKind.Eq) {
+        init = p_parse_assign(mut p)
+    }
+    let end = p_cur(p).start
+    p_eat_semi(mut p)
+    let n = p_blank(NodeKind.VarDecl, start, end)
+    n.name_start = nt.start
+    n.name_end = nt.start + nt.len
+    n.c = init
+    n.flags = flags
+    p_add(mut p, move n)
+}
+
+fn p_parse_stmt(mut p: Parser) -> u32 {
+    let k = p_kind(p)
+    if k == TokKind.Semi {
+        let t = p_adv(mut p)
+        return p_add(mut p, p_blank(NodeKind.EmptyStmt, t.start, t.start + t.len))
+    }
+    if k == TokKind.LBrace {
+        return p_parse_block(mut p)
+    }
+    if k == TokKind.KwConst || k == TokKind.KwLet || k == TokKind.KwVar {
+        return p_parse_var_decl(mut p, 0u32)
+    }
+    if k == TokKind.KwReturn {
+        let kw = p_adv(mut p)
+        let val = NONE_U32
+        if p_kind(p) != TokKind.Semi && p_kind(p) != TokKind.RBrace && p_kind(p) != TokKind.Eof {
+            val = p_parse_assign(mut p)
+        }
+        let end = p_cur(p).start
+        p_eat_semi(mut p)
+        let n = p_blank(NodeKind.ReturnStmt, kw.start, end)
+        n.a = val
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwIf {
+        let kw = p_adv(mut p)
+        p_match(mut p, TokKind.LParen)
+        let cond = p_parse_assign(mut p)
+        p_match(mut p, TokKind.RParen)
+        p.in_cond = p.in_cond + 1u32
+        let cons = p_parse_stmt(mut p)
+        let alt = NONE_U32
+        if p_match(mut p, TokKind.KwElse) {
+            alt = p_parse_stmt(mut p)
+        }
+        p.in_cond = p.in_cond - 1u32
+        let end = if alt != NONE_U32 { p.ast.nodes[alt.to_u64()].end } else { p.ast.nodes[cons.to_u64()].end }
+        let n = p_blank(NodeKind.IfStmt, kw.start, end)
+        n.a = cond
+        n.b = cons
+        n.c = alt
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwFor {
+        let kw = p_adv(mut p)
+        p_match(mut p, TokKind.LParen)
+        // Detect for-of / for-in vs C-style for
+        let init = NONE_U32
+        if p_kind(p) == TokKind.KwConst || p_kind(p) == TokKind.KwLet || p_kind(p) == TokKind.KwVar {
+            let vkw = p_adv(mut p)
+            let nt = p_adv(mut p)
+            if p_kind(p) == TokKind.KwOf || p_kind(p) == TokKind.KwIn {
+                p_adv(mut p)
+                let iter_expr = p_parse_assign(mut p)
+                p_match(mut p, TokKind.RParen)
+                p.in_loop = p.in_loop + 1u32
+                let body = p_parse_stmt(mut p)
+                p.in_loop = p.in_loop - 1u32
+                let end = p.ast.nodes[body.to_u64()].end
+                let n = p_blank(NodeKind.ForOfStmt, kw.start, end)
+                n.name_start = nt.start
+                n.name_end = nt.start + nt.len
+                n.a = iter_expr
+                n.b = body
+                return p_add(mut p, move n)
+            }
+            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+            let vi = NONE_U32
+            if p_match(mut p, TokKind.Eq) {
+                vi = p_parse_assign(mut p)
+            }
+            let vn = p_blank(NodeKind.VarDecl, vkw.start, p_cur(p).start)
+            vn.name_start = nt.start
+            vn.name_end = nt.start + nt.len
+            vn.c = vi
+            if vkw.kind == TokKind.KwConst { vn.flags = FLAG_CONST }
+            else if vkw.kind == TokKind.KwLet { vn.flags = FLAG_LET }
+            init = p_add(mut p, move vn)
+            p_eat_semi(mut p)
+        } else if p_kind(p) != TokKind.Semi {
+            init = p_parse_assign(mut p)
+            p_eat_semi(mut p)
+        } else {
+            p_adv(mut p)
+        }
+        let cond = NONE_U32
+        if p_kind(p) != TokKind.Semi {
+            cond = p_parse_assign(mut p)
+        }
+        p_eat_semi(mut p)
+        let update = NONE_U32
+        if p_kind(p) != TokKind.RParen {
+            update = p_parse_assign(mut p)
+        }
+        p_match(mut p, TokKind.RParen)
+        p.in_loop = p.in_loop + 1u32
+        let body = p_parse_stmt(mut p)
+        p.in_loop = p.in_loop - 1u32
+        let end = p.ast.nodes[body.to_u64()].end
+        let n = p_blank(NodeKind.ForStmt, kw.start, end)
+        n.a = init
+        n.b = cond
+        n.c = update
+        n.d = body
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwWhile {
+        let kw = p_adv(mut p)
+        p_match(mut p, TokKind.LParen)
+        let cond = p_parse_assign(mut p)
+        p_match(mut p, TokKind.RParen)
+        p.in_loop = p.in_loop + 1u32
+        let body = p_parse_stmt(mut p)
+        p.in_loop = p.in_loop - 1u32
+        let end = p.ast.nodes[body.to_u64()].end
+        let n = p_blank(NodeKind.WhileStmt, kw.start, end)
+        n.a = cond
+        n.b = body
+        return p_add(mut p, move n)
+    }
+    if k == TokKind.KwBreak {
+        let kw = p_adv(mut p)
+        p_eat_semi(mut p)
+        return p_add(mut p, p_blank(NodeKind.BreakStmt, kw.start, kw.start + kw.len))
+    }
+    if k == TokKind.KwContinue {
+        let kw = p_adv(mut p)
+        p_eat_semi(mut p)
+        return p_add(mut p, p_blank(NodeKind.ContinueStmt, kw.start, kw.start + kw.len))
+    }
+    if k == TokKind.KwFunction {
+        // Nested function declaration inside component
+        let fn_tok = p_adv(mut p)
+        let nt = p_adv(mut p)
+        p_skip_ts_generics(mut p)
+        let (ps, pl) = p_parse_param_list(mut p)
+        if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+        p.in_nested_fn = p.in_nested_fn + 1u32
+        let body = p_parse_block(mut p)
+        p.in_nested_fn = p.in_nested_fn - 1u32
+        let end = p.ast.nodes[body.to_u64()].end
+        let n = p_blank(NodeKind.FnDecl, fn_tok.start, end)
+        n.name_start = nt.start
+        n.name_end = nt.start + nt.len
+        n.a = ps
+        n.b = pl
+        n.c = body
+        return p_add(mut p, move n)
+    }
+    let expr = p_parse_assign(mut p)
+    let end = p_cur(p).start
+    p_eat_semi(mut p)
+    let ls = p.ast.nodes[expr.to_u64()].start
+    let n = p_blank(NodeKind.ExprStmt, ls, end)
+    n.a = expr
+    p_add(mut p, move n)
+}
+
+fn p_parse_top_item(mut p: Parser) -> u32 {
+    let start_tok = p_cur(p)
+    let start = start_tok.start
+    let k = start_tok.kind
+
+    if k == TokKind.KwImport {
+        let kw = p_adv(mut p)
+        let is_type = false
+        if p_kind(p) == TokKind.KwType {
+            is_type = true
+            p_adv(mut p)
+        }
+        // Scan until `;` or newline after module specifier string
+        let saw_runtime = false
+        while p_kind(p) != TokKind.Eof {
+            let tk = p_cur(p)
+            if tk.kind == TokKind.Str {
+                let st: view str = p_text(p, tk)
+                if st == "\"react/compiler-runtime\"" || st == "'react/compiler-runtime'" {
+                    saw_runtime = true
+                }
+                p_adv(mut p)
+                p_eat_semi(mut p)
+                break
+            }
+            if tk.kind == TokKind.Semi {
+                p_adv(mut p)
+                break
+            }
+            p_adv(mut p)
+        }
+        if saw_runtime { p.ast.has_compiler_runtime_import = true }
+        let end = p_cur(p).start
+        let n = p_blank(NodeKind.ImportDecl, kw.start, end)
+        if is_type { n.flags = FLAG_TYPE_ONLY }
+        return p_add(mut p, move n)
+    }
+
+    let flags: u32 = 0u32
+    let is_export = false
+    let is_default = false
+    if k == TokKind.KwExport {
+        p_adv(mut p)
+        flags = flags + FLAG_EXPORT
+        is_export = true
+        if p_match(mut p, TokKind.KwDefault) {
+            flags = flags + FLAG_DEFAULT
+            is_default = true
+        }
+    }
+
+    let ck = p_kind(p)
+    if ck == TokKind.KwType || ck == TokKind.KwInterface {
+        // TypeScript declaration: skip cleanly so codegen strips it.
+        p_adv(mut p)
+        if ck == TokKind.KwInterface {
+            while p_kind(p) != TokKind.LBrace && p_kind(p) != TokKind.Eof {
+                p_adv(mut p)
+            }
+            p_skip_balanced(mut p, TokKind.LBrace, TokKind.RBrace)
+        } else {
+            // `type Foo = ...;`
+            let depth: u32 = 0u32
+            while p_kind(p) != TokKind.Eof {
+                let tk = p_kind(p)
+                if tk == TokKind.LBrace || tk == TokKind.LParen || tk == TokKind.LBracket {
+                    depth = depth + 1u32
+                } else if tk == TokKind.RBrace || tk == TokKind.RParen || tk == TokKind.RBracket {
+                    if depth > 0u32 { depth = depth - 1u32 }
+                    p_adv(mut p)
+                    if depth == 0u32 && (p_kind(p) == TokKind.Semi) {
+                        p_adv(mut p)
+                        break
+                    }
+                    if depth == 0u32 && p_kind(p) != TokKind.Pipe && p_kind(p) != TokKind.Amp && p_kind(p) != TokKind.LBracket {
+                        break
+                    }
+                    continue
+                } else if depth == 0u32 && tk == TokKind.Semi {
+                    p_adv(mut p)
+                    break
+                }
+                p_adv(mut p)
+            }
+        }
+        let n = p_blank(NodeKind.TypeDecl, start, p_cur(p).start)
+        n.flags = flags + FLAG_TYPE_ONLY
+        return p_add(mut p, move n)
+    }
+
+    let is_async = false
+    if ck == TokKind.KwAsync && p_peek(p, 1u64).kind == TokKind.KwFunction {
+        p_adv(mut p)
+        is_async = true
+        flags = flags + FLAG_ASYNC
+        ck = p_kind(p)
+    }
+
+    if ck == TokKind.KwFunction {
+        p_adv(mut p)
+        let ns = NONE_U32
+        let ne = NONE_U32
+        if p_kind(p) == TokKind.Ident {
+            let nt = p_adv(mut p)
+            ns = nt.start
+            ne = nt.start + nt.len
+        }
+        p_skip_ts_generics(mut p)
+        let (ps, pl) = p_parse_param_list(mut p)
+        if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+        p.in_cond = 0u32
+        p.in_loop = 0u32
+        p.in_nested_fn = 0u32
+        p.in_logical = 0u32
+        p.cur_violation = 0u8
+        let body = p_parse_block(mut p)
+        let viol = p.cur_violation
+        let end = p.ast.nodes[body.to_u64()].end
+        let fname: view str = span_text(p.src, ns, ne)
+        let is_comp = is_component_name(fname)
+        let is_hk = is_hook_name(fname)
+        let n = p_blank(NodeKind.FnDecl, start, end)
+        n.name_start = ns
+        n.name_end = ne
+        n.a = ps
+        n.b = pl
+        n.c = body
+        n.flags = flags
+        let id = p_add(mut p, move n)
+        p.ast.fns.push(FnInfo {
+            node_id: id,
+            name_start: ns,
+            name_end: ne,
+            params_start: ps,
+            params_len: pl,
+            body_node: body,
+            is_arrow: false,
+            is_export,
+            is_default,
+            is_component: is_comp,
+            is_hook: is_hk,
+            is_async,
+            hook_violation: viol != 0u8,
+            decl_start: start,
+            decl_end: end,
+            violation_code: viol,
+        })
+        return id
+    }
+
+    if ck == TokKind.KwConst || ck == TokKind.KwLet || ck == TokKind.KwVar {
+        // Reset hook rule state in case this is a top-level arrow component/hook.
+        p.in_cond = 0u32
+        p.in_loop = 0u32
+        p.in_nested_fn = 0u32
+        p.in_logical = 0u32
+        p.in_top_arrow_init = true
+        p.cur_violation = 0u8
+        let id = p_parse_var_decl(mut p, flags)
+        p.in_top_arrow_init = false
+        let vn = p.ast.nodes[id.to_u64()]
+        if vn.c != NONE_U32 && (vn.flags & FLAG_SHORTHAND) == 0u32 {
+            let init_n = p.ast.nodes[vn.c.to_u64()]
+            if init_n.kind == NodeKind.ArrowFn {
+                let fname: view str = span_text(p.src, vn.name_start, vn.name_end)
+                let is_comp = is_component_name(fname)
+                let is_hk = is_hook_name(fname)
+                let viol = p.cur_violation
+                p.ast.fns.push(FnInfo {
+                    node_id: id,
+                    name_start: vn.name_start,
+                    name_end: vn.name_end,
+                    params_start: init_n.a,
+                    params_len: init_n.b,
+                    body_node: init_n.c,
+                    is_arrow: true,
+                    is_export,
+                    is_default,
+                    is_component: is_comp,
+                    is_hook: is_hk,
+                    is_async: (init_n.flags & FLAG_ASYNC) != 0u32,
+                    hook_violation: viol != 0u8,
+                    decl_start: vn.start,
+                    decl_end: vn.end,
+                    violation_code: viol,
+                })
+            }
+        }
+        return id
+    }
+
+    p_parse_stmt(mut p)
+}
+
+pub fn parse(src: str, move toks: Vec<Token>) -> Ast {
+    let bytes: [u8] = src
+    let p = Parser {
+        src: src,
+        bytes,
+        toks: move toks,
+        pos: 0u64,
+        ast: Ast.new(),
+        in_cond: 0u32,
+        in_loop: 0u32,
+        in_nested_fn: 0u32,
+        in_logical: 0u32,
+        in_top_arrow_init: false,
+        cur_violation: 0u8,
+    }
+    while p_kind(p) != TokKind.Eof {
+        let before = p.pos
+        let stmt = p_parse_top_item(mut p)
+        p.ast.top_stmts.push(stmt)
+        if p.pos == before {
+            p_adv(mut p)
+        }
+    }
+    p.ast
+}

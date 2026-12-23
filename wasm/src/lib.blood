@@ -1,0 +1,40 @@
+namespace brc_wasm
+
+fn copy_to_out(s: str, mut out: [u8]) -> i32 {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = bytes[i]
+        i = i + 1u64
+    }
+    n.to_i32()
+}
+
+/// Compiles TSX/JSX bytes into auto-memoized JS/JSX.
+/// Returns byte length written to `out`, negative required size if `out` is too small, or -1 on invalid UTF-8.
+@export("brc_compile")
+pub fn brc_compile(input: [u8], mut out: [u8]) -> i32 {
+    let src = std.text.from_utf8_slice(input) ?? { return -1i32 }
+    let res = brc.compile_source(src, false, false)
+    copy_to_out(res.code, mut out)
+}
+
+/// Compiles TSX/JSX bytes and writes HIR JSON dump into `out`.
+@export("brc_dump_hir")
+pub fn brc_dump_hir(input: [u8], mut out: [u8]) -> i32 {
+    let src = std.text.from_utf8_slice(input) ?? { return -1i32 }
+    let res = brc.compile_source(src, true, false)
+    copy_to_out(res.hir_json, mut out)
+}
+
+/// Compiles TSX/JSX bytes and writes reactive scopes JSON dump into `out`.
+@export("brc_dump_scopes")
+pub fn brc_dump_scopes(input: [u8], mut out: [u8]) -> i32 {
+    let src = std.text.from_utf8_slice(input) ?? { return -1i32 }
+    let res = brc.compile_source(src, false, true)
+    copy_to_out(res.scopes_json, mut out)
+}

@@ -1,0 +1,407 @@
+namespace brc
+
+/// Returns true if instruction is a React hook call (`use*`).
+pub fn is_hook_instr(ins: HirInstr) -> bool {
+    ins.kind == InstrKind.CallExpr && (ins.flags & HF_IS_HOOK) != 0u32
+}
+
+/// Returns true if instruction is a pure component-entry parameter load or destructure.
+fn is_param_setup(hir: HirFn, ins: HirInstr) -> bool {
+    if ins.kind == InstrKind.LoadParam { return true }
+    if ins.kind == InstrKind.DestructureProp {
+        if ins.op1 != NONE_U32 && ins.op1.to_u64() < hir.places.len() {
+            let src_k = hir.places[ins.op1.to_u64()].kind
+            if src_k == PlaceKind.Param {
+                // Only param destructuring, not `const [s, setS] = useState(0)`
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Returns true if instruction allocates a JS object, array, closure, or JSX node.
+pub fn is_alloc_instr(ins: HirInstr) -> bool {
+    match ins.kind {
+        InstrKind.ObjectExpr | InstrKind.ArrayExpr | InstrKind.ArrowFn
+        | InstrKind.JsxElement | InstrKind.JsxFragment | InstrKind.NewExpr => true,
+        _ => false,
+    }
+}
+
+/// Check if a place is a reactive source (dependency) worth tracking in cache guards.
+fn is_cacheable_dep(hir: HirFn, pid: u32) -> bool {
+    if pid == NONE_U32 || pid.to_u64() >= hir.places.len() { return false }
+    let pl = hir.places[pid.to_u64()]
+    if !pl.reactive { return false }
+    if pl.kind == PlaceKind.Global { return false }
+    // Skip LoadConst / LoadGlobal temps that might somehow be marked
+    if pl.def_instr != NONE_U32 && pl.def_instr.to_u64() < hir.instrs.len() {
+        let di = hir.instrs[pl.def_instr.to_u64()]
+        if di.kind == InstrKind.LoadConst || di.kind == InstrKind.LoadGlobal { return false }
+    }
+    true
+}
+
+fn deps_equal(a: Vec<u32>, b: Vec<u32>) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a {
+        if !b.contains(x) { return false }
+    }
+    true
+}
+
+fn compute_scope_deps_decls(
+    hir: HirFn,
+    bid: u32,
+    start_idx: u32,
+    end_idx: u32,
+    mut deps_out: Vec<u32>,
+    mut decls_out: Vec<u32>,
+) {
+    deps_out.clear()
+    decls_out.clear()
+    let blk = hir.blocks[bid.to_u64()]
+
+    // Collect places defined inside this scope range (never treat globals as scope outputs)
+    let inner_defs = Vec.new<u32>()
+    let idx = start_idx
+    while idx <= end_idx {
+        let iid = blk.instrs[idx.to_u64()]
+        let lv = hir.instrs[iid.to_u64()].lvalue
+        let is_global = hir.instrs[iid.to_u64()].kind == InstrKind.LoadGlobal
+        if lv != NONE_U32 && !is_global && !inner_defs.contains(lv) {
+            inner_defs.push(lv)
+        }
+        idx = idx + 1u32
+    }
+
+    // Collect external reactive dependencies read inside this scope
+    let reads = Vec.new<u32>()
+    idx = start_idx
+    while idx <= end_idx {
+        let iid = blk.instrs[idx.to_u64()]
+        reads.clear()
+        instr_read_places(hir, hir.instrs[iid.to_u64()], mut reads)
+        for rp in reads {
+            if rp == NONE_U32 { continue }
+            if !inner_defs.contains(rp) && is_cacheable_dep(hir, rp) && !deps_out.contains(rp) {
+                deps_out.push(rp)
+            }
+        }
+        idx = idx + 1u32
+    }
+
+    // Collect declarations (places defined inside scope and read strictly outside it)
+    let outer_reads = Vec.new<u32>()
+    // 1. Remaining instructions in the same block
+    let j = end_idx + 1u32
+    while j.to_u64() < blk.instrs.len() {
+        let iid = blk.instrs[j.to_u64()]
+        reads.clear()
+        instr_read_places(hir, hir.instrs[iid.to_u64()], mut reads)
+        for rp in reads {
+            if inner_defs.contains(rp) && !outer_reads.contains(rp) {
+                outer_reads.push(rp)
+            }
+        }
+        j = j + 1u32
+    }
+    // 2. Current block terminal
+    if blk.term.value != NONE_U32 && inner_defs.contains(blk.term.value) && !outer_reads.contains(blk.term.value) {
+        outer_reads.push(blk.term.value)
+    }
+    // 3. Other blocks (instructions, phis, terminals)
+    let ob: u64 = 0u64
+    while ob < hir.blocks.len() {
+        if ob != bid.to_u64() {
+            let oblk = hir.blocks[ob]
+            for ph in oblk.phis {
+                for src in ph.sources {
+                    if inner_defs.contains(src.place_id) && !outer_reads.contains(src.place_id) {
+                        outer_reads.push(src.place_id)
+                    }
+                }
+            }
+            for oiid in oblk.instrs {
+                reads.clear()
+                instr_read_places(hir, hir.instrs[oiid.to_u64()], mut reads)
+                for rp in reads {
+                    if inner_defs.contains(rp) && !outer_reads.contains(rp) {
+                        outer_reads.push(rp)
+                    }
+                }
+            }
+            if oblk.term.value != NONE_U32 && inner_defs.contains(oblk.term.value) && !outer_reads.contains(oblk.term.value) {
+                outer_reads.push(oblk.term.value)
+            }
+        }
+        ob = ob + 1u64
+    }
+
+    for p in outer_reads {
+        decls_out.push(p)
+    }
+}
+
+fn scope_has_alloc(hir: HirFn, bid: u32, start_idx: u32, end_idx: u32) -> bool {
+    let blk = hir.blocks[bid.to_u64()]
+    let idx = start_idx
+    while idx <= end_idx {
+        let iid = blk.instrs[idx.to_u64()]
+        if is_alloc_instr(hir.instrs[iid.to_u64()]) { return true }
+        idx = idx + 1u32
+    }
+    false
+}
+
+/// Runs reactivity inference, mutability marking, scope inference, merging, pruning,
+/// and cache slot assignment on a single HirFn in SSA form.
+pub fn infer_reactive_scopes(mut hir: HirFn) {
+    hir.scopes.clear()
+    hir.scope_deps.clear()
+    hir.scope_decls.clear()
+    hir.cache_size = 0u32
+
+    // Skip non-component / non-hook functions and hook-rule violations (bailout).
+    if (!hir.is_component && !hir.is_hook) || hir.hook_violation {
+        return
+    }
+
+    // 1. Seed reactivity & mutability
+    let pi: u64 = 0u64
+    while pi < hir.places.len() {
+        if hir.places[pi].kind == PlaceKind.Param {
+            hir.places[pi].reactive = true
+        }
+        pi = pi + 1u64
+    }
+    let ii: u64 = 0u64
+    while ii < hir.instrs.len() {
+        let ins = hir.instrs[ii]
+        if ins.kind == InstrKind.LoadParam || is_hook_instr(ins) {
+            hir.instrs[ii].reactive = true
+            if ins.lvalue != NONE_U32 {
+                hir.places[ins.lvalue.to_u64()].reactive = true
+            }
+        }
+        if is_alloc_instr(ins) && ins.lvalue != NONE_U32 {
+            hir.places[ins.lvalue.to_u64()].mutable = true
+        }
+        if ins.kind == InstrKind.AssignProp && ins.op1 != NONE_U32 {
+            hir.places[ins.op1.to_u64()].mutable = true
+        }
+        ii = ii + 1u64
+    }
+
+    // 2. Fixed-point reactivity propagation
+    let reads = Vec.new<u32>()
+    let changed = true
+    let iter: u32 = 0u32
+    while changed && iter < 32u32 {
+        changed = false
+        iter = iter + 1u32
+        let bi: u64 = 0u64
+        while bi < hir.blocks.len() {
+            // Phi nodes
+            let phi_i: u64 = 0u64
+            while phi_i < hir.blocks[bi].phis.len() {
+                let phi_p = hir.blocks[bi].phis[phi_i].place
+                if !hir.places[phi_p.to_u64()].reactive {
+                    let any_r = false
+                    for s in hir.blocks[bi].phis[phi_i].sources {
+                        if s.place_id != NONE_U32 && s.place_id.to_u64() < hir.places.len() {
+                            if hir.places[s.place_id.to_u64()].reactive { any_r = true }
+                        }
+                    }
+                    if any_r {
+                        hir.places[phi_p.to_u64()].reactive = true
+                        changed = true
+                    }
+                }
+                phi_i = phi_i + 1u64
+            }
+            // Instructions
+            for iid in hir.blocks[bi].instrs {
+                let u = iid.to_u64()
+                if !hir.instrs[u].reactive {
+                    reads.clear()
+                    instr_read_places(hir, hir.instrs[u], mut reads)
+                    let any_r = false
+                    for rp in reads {
+                        if rp != NONE_U32 && rp.to_u64() < hir.places.len() {
+                            if hir.places[rp.to_u64()].reactive {
+                                any_r = true
+                                break
+                            }
+                        }
+                    }
+                    if any_r {
+                        hir.instrs[u].reactive = true
+                        let lv = hir.instrs[u].lvalue
+                        if lv != NONE_U32 && !hir.places[lv.to_u64()].reactive {
+                            hir.places[lv.to_u64()].reactive = true
+                        }
+                        changed = true
+                    }
+                }
+            }
+            bi = bi + 1u64
+        }
+    }
+
+    // 3. Build initial contiguous candidate scopes per block
+    let raw_scopes = Vec.new<ReactiveScope>()
+    let raw_deps: Vec<Vec<u32>> = Vec.new<Vec<u32>>()
+    let raw_decls: Vec<Vec<u32>> = Vec.new<Vec<u32>>()
+
+    let bi: u64 = 0u64
+    while bi < hir.blocks.len() {
+        let bid = bi.to_u32()
+        let len = hir.blocks[bi].instrs.len()
+        let idx: u64 = 0u64
+        while idx < len {
+            let iid = hir.blocks[bi].instrs[idx]
+            let ins = hir.instrs[iid.to_u64()]
+            // Never place hooks, param setup, or top-level destructuring of hook results into scopes
+            let is_hook_destr = ins.kind == InstrKind.DestructureProp && ins.op1 != NONE_U32
+                && hir.places[ins.op1.to_u64()].def_instr != NONE_U32
+                && is_hook_instr(hir.instrs[hir.places[ins.op1.to_u64()].def_instr.to_u64()])
+            let skip = is_hook_instr(ins) || is_param_setup(hir, ins) || is_hook_destr
+                || ins.kind == InstrKind.LoadGlobal
+                || (ins.kind == InstrKind.StoreLocal && (ins.flags & HF_REASSIGN) != 0u32)
+            let is_cand = !skip && (ins.reactive || is_alloc_instr(ins))
+            // Pure standalone LoadConst starts a scope only if we're already inside one
+            if ins.kind == InstrKind.LoadConst {
+                is_cand = false
+            }
+
+            if !is_cand {
+                idx = idx + 1u64
+                continue
+            }
+
+            let start = idx.to_u32()
+            let end = start
+            let j = idx + 1u64
+            while j < len {
+                let jiid = hir.blocks[bi].instrs[j]
+                let jins = hir.instrs[jiid.to_u64()]
+                let j_hook_destr = jins.kind == InstrKind.DestructureProp && jins.op1 != NONE_U32
+                    && hir.places[jins.op1.to_u64()].def_instr != NONE_U32
+                    && is_hook_instr(hir.instrs[hir.places[jins.op1.to_u64()].def_instr.to_u64()])
+                let j_skip = is_hook_instr(jins) || is_param_setup(hir, jins) || j_hook_destr
+                    || (jins.kind == InstrKind.StoreLocal && (jins.flags & HF_REASSIGN) != 0u32)
+                if j_skip { break }
+                if jins.reactive || is_alloc_instr(jins) || jins.kind == InstrKind.LoadConst || jins.kind == InstrKind.LoadGlobal || jins.kind == InstrKind.JsxText {
+                    // Only include trailing LoadConst/LoadGlobal/JsxText if another reactive/alloc instr follows
+                    if jins.kind == InstrKind.LoadConst || jins.kind == InstrKind.LoadGlobal || jins.kind == InstrKind.JsxText {
+                        let peek = j + 1u64
+                        let found_next = false
+                        while peek < len {
+                            let pins = hir.instrs[hir.blocks[bi].instrs[peek].to_u64()]
+                            if is_hook_instr(pins) || is_param_setup(hir, pins) { break }
+                            if pins.reactive || is_alloc_instr(pins) {
+                                found_next = true
+                                break
+                            }
+                            if pins.kind != InstrKind.LoadConst && pins.kind != InstrKind.LoadGlobal && pins.kind != InstrKind.JsxText {
+                                break
+                            }
+                            peek = peek + 1u64
+                        }
+                        if !found_next { break }
+                    }
+                    end = j.to_u32()
+                    j = j + 1u64
+                } else {
+                    break
+                }
+            }
+
+            let d_in = Vec.new<u32>()
+            let o_out = Vec.new<u32>()
+            compute_scope_deps_decls(hir, bid, start, end, mut d_in, mut o_out)
+            let has_alloc = scope_has_alloc(hir, bid, start, end)
+            if has_alloc && o_out.len() > 0u64 {
+                // 4. Merge with previous scope if adjacent in same block and identical deps
+                let merged = false
+                if raw_scopes.len() > 0u64 {
+                    let last_i = raw_scopes.len() - 1u64
+                    let prev = raw_scopes[last_i]
+                    if prev.block_id == bid && prev.end_idx + 1u32 == start && deps_equal(raw_deps[last_i], d_in) {
+                        let new_d = Vec.new<u32>()
+                        let new_o = Vec.new<u32>()
+                        compute_scope_deps_decls(hir, bid, prev.start_idx, end, mut new_d, mut new_o)
+                        if new_o.len() > 0u64 {
+                            raw_scopes[last_i].end_idx = end
+                            raw_deps[last_i] = move new_d
+                            raw_decls[last_i] = move new_o
+                            merged = true
+                        }
+                    }
+                }
+                if !merged {
+                    raw_scopes.push(ReactiveScope {
+                        id: raw_scopes.len().to_u32(),
+                        block_id: bid,
+                        start_idx: start,
+                        end_idx: end,
+                        deps_start: 0u32,
+                        deps_len: 0u32,
+                        decls_start: 0u32,
+                        decls_len: 0u32,
+                        dep_slot_base: 0u32,
+                        decl_slot_base: 0u32,
+                    })
+                    raw_deps.push(move d_in)
+                    raw_decls.push(move o_out)
+                }
+            }
+            idx = end.to_u64() + 1u64
+        }
+        bi = bi + 1u64
+    }
+
+    // 5. Assign cache slots $[0..N-1] and stamp instr.scope_id
+    let slot_cursor: u32 = 0u32
+    let si: u64 = 0u64
+    while si < raw_scopes.len() {
+        let sc = raw_scopes[si]
+        let ds = hir.scope_deps.len().to_u32()
+        let dl = raw_deps[si].len().to_u32()
+        for d in raw_deps[si] { hir.scope_deps.push(d) }
+        let os = hir.scope_decls.len().to_u32()
+        let ol = raw_decls[si].len().to_u32()
+        for o in raw_decls[si] { hir.scope_decls.push(o) }
+
+        let dep_base = slot_cursor
+        slot_cursor = slot_cursor + dl
+        let decl_base = slot_cursor
+        slot_cursor = slot_cursor + ol
+
+        let final_id = hir.scopes.len().to_u32()
+        hir.scopes.push(ReactiveScope {
+            id: final_id,
+            block_id: sc.block_id,
+            start_idx: sc.start_idx,
+            end_idx: sc.end_idx,
+            deps_start: ds,
+            deps_len: dl,
+            decls_start: os,
+            decls_len: ol,
+            dep_slot_base: dep_base,
+            decl_slot_base: decl_base,
+        })
+
+        let k = sc.start_idx
+        while k <= sc.end_idx {
+            let iid = hir.blocks[sc.block_id.to_u64()].instrs[k.to_u64()]
+            hir.instrs[iid.to_u64()].scope_id = final_id
+            k = k + 1u32
+        }
+        si = si + 1u64
+    }
+
+    hir.cache_size = slot_cursor
+}

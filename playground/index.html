@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>brc — Blood React Compiler Playground</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #151821;
+      --panel-head: #1a1e29;
+      --border: #262b38;
+      --text: #e6e9ef;
+      --muted: #8b93a7;
+      --accent: #e05252;
+      --accent-soft: rgba(224, 82, 82, 0.14);
+      --ok: #3fb97a;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .brand .tag {
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    select, button {
+      background: var(--panel-head);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    select:hover, button:hover {
+      border-color: #3a4256;
+    }
+    button.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #fff;
+    }
+    .status {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .status .dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--muted);
+      margin-right: 5px;
+    }
+    .status .dot.ok { background: var(--ok); }
+    .status .dot.err { background: var(--accent); }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      min-height: 0;
+    }
+    @media (max-width: 960px) {
+      body { overflow: auto; }
+      main {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(260px, 40vh) minmax(240px, 35vh) minmax(260px, 40vh);
+      }
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .pane:last-child { border-right: none; }
+    .pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: var(--panel-head);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .tabs button {
+      padding: 2px 8px;
+      font-size: 11px;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    textarea, pre {
+      flex: 1;
+      margin: 0;
+      padding: 14px;
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      overflow: auto;
+      tab-size: 2;
+      white-space: pre;
+    }
+    textarea { resize: none; }
+    .ir-out { color: #c7d1e8; }
+    .js-out { color: #d6e9d5; }
+    .err-out { color: #ff8e8e; }
+    footer {
+      padding: 6px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    footer a {
+      color: var(--text);
+      text-decoration: none;
+      border-bottom: 1px solid var(--border);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>brc</h1>
+      <span class="tag">Pure-Blood React Compiler · 236 KB WASM (80 KB gzipped) · 0 imports</span>
+    </div>
+    <div class="controls">
+      <select id="preset" aria-label="Example component"></select>
+      <div class="status">
+        <span><i id="dot" class="dot"></i><span id="state">loading wasm…</span></span>
+        <span id="timing"></span>
+        <span id="metrics"></span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="pane">
+      <div class="pane-head">
+        <span>TSX / JSX Input</span>
+        <span id="in-bytes">0 B</span>
+      </div>
+      <textarea id="input" spellcheck="false" aria-label="TSX or JSX input"></textarea>
+    </section>
+
+    <section class="pane">
+      <div class="pane-head">
+        <span>IR Inspector</span>
+        <div class="tabs">
+          <button id="tab-scopes" class="active" type="button">Scopes</button>
+          <button id="tab-hir" type="button">HIR</button>
+        </div>
+      </div>
+      <pre id="ir" class="ir-out"></pre>
+    </section>
+
+    <section class="pane">
+      <div class="pane-head">
+        <span>Memoized Output</span>
+        <span id="out-bytes">0 B</span>
+      </div>
+      <pre id="output" class="js-out"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <span>Compiled client-side in WebAssembly (zero server calls, zero unsafe, zero FFI).</span>
+    <span>Runs scoped v1 pipeline: Lex → Parse → HIR → SSA → Reactive Scopes → Codegen</span>
+  </footer>
+
+  <script>
+    const PRESETS = {
+      "Profile Card (props + derived + callback)": `import { useState } from "react";
+
+interface CardProps {
+  first: string;
+  last: string;
+  accent: string;
+  onSelect: (name: string) => void;
+}
+
+export function ProfileCard({ first, last, accent, onSelect }: CardProps): JSX.Element {
+  const [clicks, setClicks] = useState<number>(0);
+  const fullName = first + " " + last;
+  const style = { borderColor: accent, padding: 12 };
+  const handleClick = () => {
+    setClicks(clicks + 1);
+    onSelect(fullName);
+  };
+  return (
+    <button style={style} onClick={handleClick}>
+      {fullName} ({clicks})
+    </button>
+  );
+}`,
+      "Static JSX (sentinel memoization)": `export function Banner() {
+  return <header className="banner">Welcome to Blood</header>;
+}`,
+      "Merged adjacent scopes": `export function Shell({ user }) {
+  const header = <header>{user}</header>;
+  const footer = <footer>{user}</footer>;
+  return <div>{header}{footer}</div>;
+}`,
+      "Conditional returns + hooks": `export function StatusView({ loading, error, data }) {
+  if (loading) {
+    return <div>Loading...</div>;
+  }
+  if (error) {
+    return <div className="err">{error}</div>;
+  }
+  return <div>{data}</div>;
+}`,
+      "useEffect + non-reactive const": `import { useEffect } from "react";
+
+const APP_TITLE = "Demo";
+
+export function TitleSync({ title }) {
+  useEffect(() => {
+    document.title = APP_TITLE + ": " + title;
+  }, [title]);
+  return <h1>{title}</h1>;
+}`,
+      "Invalid hook rule (bailout)": `import { useState } from "react";
+
+export function Broken({ flag }) {
+  if (flag) {
+    const [x, setX] = useState(0);
+    return <span>{x}</span>;
+  }
+  return <span>off</span>;
+}`,
+      "Pruned non-allocating math": `export function PureCalc(a: number, b: number) {
+  const sum = a + b;
+  const doubled = sum * 2;
+  return doubled;
+}`,
+    };
+
+    const $input = document.getElementById("input");
+    const $ir = document.getElementById("ir");
+    const $output = document.getElementById("output");
+    const $preset = document.getElementById("preset");
+    const $dot = document.getElementById("dot");
+    const $state = document.getElementById("state");
+    const $timing = document.getElementById("timing");
+    const $metrics = document.getElementById("metrics");
+    const $inBytes = document.getElementById("in-bytes");
+    const $outBytes = document.getElementById("out-bytes");
+    const $tabScopes = document.getElementById("tab-scopes");
+    const $tabHir = document.getElementById("tab-hir");
+
+    let wasm = null;
+    let irMode = "scopes";
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+
+    for (const label of Object.keys(PRESETS)) {
+      const opt = document.createElement("option");
+      opt.value = label;
+      opt.textContent = label;
+      $preset.appendChild(opt);
+    }
+    $input.value = PRESETS[Object.keys(PRESETS)[0]];
+
+    function callWasm(fn, text) {
+      const inp = enc.encode(text);
+      const inPtr = wasm.blood_alloc(Math.max(inp.length, 1), 16) >>> 0;
+      let outCap = Math.max(inp.length * 8 + 4096, 65536);
+      let outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+      try {
+        new Uint8Array(wasm.memory.buffer, inPtr, inp.length).set(inp);
+        let n = fn(inPtr, inp.length, outPtr, outCap);
+        if (n < -1) {
+          wasm.blood_free(outPtr, outCap);
+          outCap = -n + 64;
+          outPtr = wasm.blood_alloc(outCap, 16) >>> 0;
+          n = fn(inPtr, inp.length, outPtr, outCap);
+        }
+        if (n < 0) throw new Error("WASM error code " + n);
+        return dec.decode(new Uint8Array(wasm.memory.buffer, outPtr, n));
+      } finally {
+        wasm.blood_free(inPtr, Math.max(inp.length, 1));
+        wasm.blood_free(outPtr, outCap);
+      }
+    }
+
+    function run() {
+      if (!wasm) return;
+      const src = $input.value;
+      $inBytes.textContent = src.length + " B";
+      try {
+        const t0 = performance.now();
+        const code = callWasm(wasm.brc_compile, src);
+        const rawIr = callWasm(irMode === "scopes" ? wasm.brc_dump_scopes : wasm.brc_dump_hir, src);
+        const elapsed = performance.now() - t0;
+
+        $output.className = "js-out";
+        $output.textContent = code;
+        $outBytes.textContent = code.length + " B";
+        $timing.textContent = elapsed < 1 ? (elapsed * 1000).toFixed(0) + " µs" : elapsed.toFixed(2) + " ms";
+
+        try {
+          const parsed = JSON.parse(rawIr);
+          $ir.textContent = JSON.stringify(parsed, null, 2);
+          if (Array.isArray(parsed)) {
+            const slots = parsed.reduce((a, f) => a + (f.cache_size || 0), 0);
+            const scopes = parsed.reduce((a, f) => a + (f.scopes ? f.scopes.length : 0), 0);
+            $metrics.textContent = irMode === "scopes" ? `${scopes} scopes · ${slots} slots` : `${parsed.length} fn(s)`;
+          }
+        } catch {
+          $ir.textContent = rawIr;
+        }
+        $dot.className = "dot ok";
+        $state.textContent = "ready";
+      } catch (e) {
+        $output.className = "err-out";
+        $output.textContent = String(e);
+        $dot.className = "dot err";
+        $state.textContent = "error";
+      }
+    }
+
+    $preset.addEventListener("change", () => {
+      $input.value = PRESETS[$preset.value];
+      run();
+    });
+    $input.addEventListener("input", run);
+    $tabScopes.addEventListener("click", () => {
+      irMode = "scopes";
+      $tabScopes.classList.add("active");
+      $tabHir.classList.remove("active");
+      run();
+    });
+    $tabHir.addEventListener("click", () => {
+      irMode = "hir";
+      $tabHir.classList.add("active");
+      $tabScopes.classList.remove("active");
+      run();
+    });
+
+    (async () => {
+      try {
+        const res = await fetch("./brc.wasm");
+        const bytes = await res.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(bytes, {});
+        wasm = instance.exports;
+        if (wasm.__wasm_call_ctors) wasm.__wasm_call_ctors();
+        run();
+      } catch (e) {
+        $dot.className = "dot err";
+        $state.textContent = "wasm load failed";
+        $output.className = "err-out";
+        $output.textContent = "Serve playground/ over HTTP (e.g. python3 -m http.server).\n" + String(e);
+      }
+    })();
+  </script>
+</body>
+</html>

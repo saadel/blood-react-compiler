@@ -1,0 +1,9 @@
+Package {
+    name: "brc_wasm"
+    deps: [
+        Dep { name: "brc", source: .Path { path: ".." } }
+    ]
+    ffi: Ffi {
+        symbols: ["brc_compile", "brc_dump_hir", "brc_dump_scopes"]
+    }
+}

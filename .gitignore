@@ -1,0 +1,8 @@
+# Generated benchmark corpus (regenerate via `python3 bench/gen_corpus.py`)
+bench/corpus/
+
+# Build & toolchain caches
+.blood/
+brc
+playground/brc.wasm.gz
+.DS_Store

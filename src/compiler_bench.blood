@@ -1,0 +1,39 @@
+namespace brc
+
+fn bench_sample_source() -> str {
+    "import { useState, useEffect } from \"react\";\nexport interface CardProps { title: string; subtitle: string; items: string[]; active: boolean; onSelect: (id: string) => void; }\nconst DEFAULT_CLASS = \"card-root\";\nexport function ProfileCard({ title, subtitle, items, active, onSelect }: CardProps): JSX.Element {\n  const [count, setCount] = useState<number>(0);\n  useEffect(() => { document.title = title; }, [title]);\n  const heading = title + \" - \" + subtitle;\n  const style = { borderColor: active ? \"green\" : \"gray\", padding: 12 };\n  const tags = [title, subtitle, DEFAULT_CLASS];\n  const handleInc = () => setCount(count + 1);\n  const handlePick = () => onSelect(title);\n  if (!active) { return <div className={DEFAULT_CLASS}>Inactive: {heading}</div>; }\n  return (<section className={DEFAULT_CLASS} style={style}><header><h1>{heading}</h1><span>{count}</span></header><button onClick={handleInc}>Inc</button><button onClick={handlePick}>Pick</button><Tags list={tags} /></section>);\n}\n"
+}
+
+pub fn bench_lex_parse(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_sample_source()
+    let acc: u64 = 0u64
+    while b.step() {
+        let toks = lex_all(src)
+        let ast = parse(src, move toks)
+        acc = acc.wrapping_add(ast.nodes.len())
+    }
+    acc
+}
+
+pub fn bench_hir_ssa(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_sample_source()
+    let ast = parse(src, lex_all(src))
+    let acc: u64 = 0u64
+    while b.step() {
+        let hir = lower_fn(src, ast, 0u32)
+        to_ssa(mut hir)
+        infer_reactive_scopes(mut hir)
+        acc = acc.wrapping_add(hir.scopes.len())
+    }
+    acc
+}
+
+pub fn bench_full_compile(mut b: std.perf.Bencher) -> u64 {
+    let src = bench_sample_source()
+    let acc: u64 = 0u64
+    while b.step() {
+        let res = compile_source(src, false, false)
+        acc = acc.wrapping_add(res.code.len())
+    }
+    acc
+}

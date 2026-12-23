@@ -1,0 +1,222 @@
+namespace brc
+
+test "parser: tsx component, destructuring, and ts stripping" {
+    let src = "import type { ReactNode } from \"react\";\ntype P = { name: string; count?: number };\nexport function Card({ name, count = 0 }: P): JSX.Element { const label = name as string; return <div>{label}: {count}</div>; }"
+    let toks = lex_all(src)
+    let ast = parse(src, move toks)
+    assert ast.fns.len() == 1u64
+    let fi = ast.fns[0]
+    assert fi.is_component
+    assert !fi.hook_violation
+    assert fi.is_export
+    assert fi.params_len == 1u32
+}
+
+test "parser: invalid hook rules detected" {
+    let s1 = "function Bad({ flag }) { if (flag) { const [x, setX] = useState(0); return <div>{x}</div>; } return null; }"
+    let a1 = parse(s1, lex_all(s1))
+    assert a1.fns.len() == 1u64
+    assert a1.fns[0].hook_violation
+    assert a1.fns[0].violation_code == 1u8
+
+    let s2 = "function BadLoop({ n }) { for (let i = 0; i < n; i++) { useEffect(() => {}); } return null; }"
+    let a2 = parse(s2, lex_all(s2))
+    assert a2.fns[0].hook_violation
+    assert a2.fns[0].violation_code == 2u8
+
+    let s3 = "function BadNested() { const cb = () => { useState(0); }; return <div onClick={cb} />; }"
+    let a3 = parse(s3, lex_all(s3))
+    assert a3.fns[0].hook_violation
+    assert a3.fns[0].violation_code == 3u8
+}
+
+test "hir + ssa: basic blocks, phi nodes, and define-before-use" {
+    let src = "function Cond({ a, b, flag }) { let out = a; if (flag) { out = b; } else { out = a + 1; } return <div>{out}</div>; }"
+    let ast = parse(src, lex_all(src))
+    let hir = lower_fn(src, ast, 0u32)
+    assert hir.blocks.len() >= 4u64
+    to_ssa(mut hir)
+    assert verify_ssa(hir)
+}
+
+test "reactive: infers scopes, merges identical deps, prunes non-alloc" {
+    let src = "function Merged({ user }) { const a = <header>{user}</header>; const b = <footer>{user}</footer>; return <div>{a}{b}</div>; }"
+    let ast = parse(src, lex_all(src))
+    let hir = lower_fn(src, ast, 0u32)
+    to_ssa(mut hir)
+    infer_reactive_scopes(mut hir)
+    assert hir.scopes.len() >= 1u64
+    assert hir.cache_size >= 2u32
+
+    let pure_src = "function Calc(a, b) { const x = a + b; const y = x * 2; return y; }"
+    let past = parse(pure_src, lex_all(pure_src))
+    let phir = lower_fn(pure_src, past, 0u32)
+    to_ssa(mut phir)
+    infer_reactive_scopes(mut phir)
+    assert phir.scopes.len() == 0u64
+    assert phir.cache_size == 0u32
+}
+
+test "codegen: emits runtime import, _c(N), cache checks, and sentinel" {
+    let src = "export function Hello({ name }) { return <div>Hi {name}</div>; }"
+    let res = compile_source(src, true, true)
+    assert res.code.contains("import { c as _c } from \"react/compiler-runtime\";")
+    assert res.code.contains("const $ = _c(")
+    assert res.code.contains("$[0] !== name")
+    assert res.code.contains("} else {")
+    assert verify_cache_slots(res.code)
+    assert res.hir_json.contains("\"blocks\"")
+    assert res.scopes_json.contains("\"scopes\"")
+
+    let static_src = "export function Banner() { return <div>Static</div>; }"
+    let sres = compile_source(static_src, false, false)
+    assert sres.code.contains("Symbol.for(\"react.memo_cache_sentinel\")")
+    assert verify_cache_slots(sres.code)
+}
+
+test "codegen: bailout preserves component with comment" {
+    let src = "export function Bad({ ok }) { if (ok) { useState(0); } return <div />; }"
+    let res = compile_source(src, false, true)
+    assert res.bailout_count == 1u32
+    assert res.code.contains("brc bailout")
+    assert res.scopes_json.contains("\"hook_violation\":true")
+}
+
+test "memfs: batch compile_path_to_fs is deterministic and isolated" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/in/nested")?
+        std.sys.write_text("/in/A.tsx", "export function A({ x }: { x: string }) { return <div>{x}</div>; }")?
+        std.sys.write_text("/in/nested/B.jsx", "export function B({ y }) { const o = { y }; return <span style={o} />; }")?
+        std.sys.write_text("/in/ignore.txt", "not react")?
+
+        let pair = compile_path_to_fs("/in", .Some("/out"), true, true)?
+        let results = pair.0
+        let paths = pair.1
+        assert results.len() == 2u64
+        assert paths.len() == 2u64
+
+        for p in paths {
+            let emitted = std.sys.Fs.read_text(p)?
+            assert emitted.contains("_c(")
+            assert verify_cache_slots(emitted)
+        }
+    }
+}
+
+test "memfs: compile_path_to_fs dumps json without writing files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.write_text("/src/Widget.tsx", "export function Widget({ title }) { const h = <h1>{title}</h1>; return <div>{h}</div>; }")?
+        let pair = compile_path_to_fs("/src/Widget.tsx", .None, true, true)?
+        assert pair.0.len() == 1u64
+        assert pair.0[0].hir_json.contains("\"Widget\"")
+        assert pair.0[0].scopes_json.contains("\"deps\"")
+    }
+}
+
+test "fixtures: all 26 representative cases compile with valid SSA and slots" {
+    provide { std.sys.Host } {
+        let files = Vec.new<str>()
+        collect_react_files("fixtures", mut files)?
+        assert files.len() >= 25u64
+        let saw_bailout = false
+        let total_scopes: u64 = 0u64
+        for f in files {
+            let src = std.sys.Fs.read_text(f)?
+            let ast = parse(src, lex_all(src))
+            let fi: u64 = 0u64
+            while fi < ast.fns.len() {
+                let hir = lower_fn(src, ast, fi.to_u32())
+                to_ssa(mut hir)
+                assert verify_ssa(hir)
+                infer_reactive_scopes(mut hir)
+                fi = fi + 1u64
+            }
+            let res = compile_source(src, false, false)
+            assert verify_cache_slots(res.code)
+            total_scopes = total_scopes + res.scope_count_total.to_u64()
+            if res.bailout_count > 0u32 { saw_bailout = true }
+        }
+        assert saw_bailout
+        assert total_scopes >= 10u64
+    }
+}
+
+test "property: random generated components keep SSA and cache slots valid" (seed: u64, mut t: std.Tape) {
+    let n_props = t.uint_span(0u64, 4u64)
+    let use_hook = t.bool()
+    let has_cond = t.bool()
+    let has_obj = t.bool()
+    let has_arr = t.bool()
+    let has_cb = t.bool()
+    let use_arrow = t.bool()
+    let use_const = t.bool()
+
+    let b = std.bytes.Bytes.new()
+    if use_arrow {
+        b.push_str("export const Gen = (")
+    } else {
+        b.push_str("export function Gen(")
+    }
+    if n_props > 0u64 {
+        b.push_str("{ ")
+        let i: u64 = 0u64
+        while i < n_props {
+            if i > 0u64 { b.push_str(", ") }
+            b.push_byte(112u8) // 'p'
+            b.push_u64(i)
+            i = i + 1u64
+        }
+        b.push_str(" }")
+    }
+    if use_arrow {
+        b.push_str(") => {\n")
+    } else {
+        b.push_str(") {\n")
+    }
+
+    if use_hook {
+        b.push_str("  const [cnt, setCnt] = useState(0);\n")
+    }
+    if use_const {
+        b.push_str("  const K = 42;\n")
+    }
+    if has_obj {
+        b.push_str("  const obj = { k: ")
+        if n_props > 0u64 { b.push_str("p0") } else { b.push_str("1") }
+        b.push_str(" };\n")
+    }
+    if has_arr {
+        b.push_str("  const arr = [")
+        if n_props > 1u64 { b.push_str("p0, p1") } else { b.push_str("1, 2") }
+        b.push_str("];\n")
+    }
+    if has_cb {
+        b.push_str("  const cb = () => ")
+        if use_hook { b.push_str("setCnt(cnt + 1)") } else { b.push_str("1") }
+        b.push_str(";\n")
+    }
+    if has_cond && n_props > 0u64 {
+        b.push_str("  let label = p0;\n")
+        b.push_str("  if (p0) { label = \"yes\"; } else { label = \"no\"; }\n")
+    }
+    b.push_str("  return <div")
+    if has_obj { b.push_str(" style={obj}") }
+    if has_cb { b.push_str(" onClick={cb}") }
+    b.push_str(">")
+    if has_cond && n_props > 0u64 { b.push_str("{label}") }
+    if use_hook { b.push_str("{cnt}") }
+    if has_arr { b.push_str("{arr}") }
+    if n_props > 0u64 { b.push_str("{p0}") } else { b.push_str("ok") }
+    b.push_str("</div>;\n}\n")
+
+    let src = b.to_str() ?? ""
+    let ast = parse(src, lex_all(src))
+    assert ast.fns.len() == 1u64
+    let hir = lower_fn(src, ast, 0u32)
+    to_ssa(mut hir)
+    assert verify_ssa(hir)
+    infer_reactive_scopes(mut hir)
+    let res = compile_source(src, false, false)
+    assert verify_cache_slots(res.code)
+}

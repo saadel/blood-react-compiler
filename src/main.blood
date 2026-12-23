@@ -1,0 +1,224 @@
+namespace brc
+
+@derive(cli.Command)
+@cli.Command(name: "brc", about: "Pure-Blood React Compiler vertical slice (auto-memoizing TSX/JSX)")
+pub enum Cli {
+    /// Compile a single TSX/JSX file or all TSX/JSX files in a directory.
+    Compile {
+        @cli.Command(positional: true, help: "Input .tsx/.jsx file or directory")
+        path: str,
+        @cli.Command(long: "out", help: "Output directory")
+        out: Option<str> = .None,
+        @cli.Command(long: "dump-hir", help: "Print HIR JSON dump")
+        dump_hir: bool = false,
+        @cli.Command(long: "dump-scopes", help: "Print reactive scopes JSON dump")
+        dump_scopes: bool = false,
+    },
+    /// Benchmark compiling all .tsx/.jsx files in a directory.
+    BenchCorpus {
+        @cli.Command(positional: true, help: "Corpus directory containing .tsx/.jsx files")
+        dir: str,
+    },
+}
+
+fn is_react_file(path: view str) -> bool {
+    path.ends_with(".tsx") || path.ends_with(".jsx")
+}
+
+/// Recursively collects `.tsx` and `.jsx` files under `path` using typed `std.sys.Fs`.
+pub fn collect_react_files(path: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if st.kind == std.sys.FileKind.File {
+        if is_react_file(path) {
+            out.push(path.clone())
+        }
+        return
+    }
+    if st.kind == std.sys.FileKind.Dir {
+        let entries = std.sys.Fs.list(path)?
+        for e in entries {
+            let child = std.path.join(path, e.name)
+            if e.kind == std.sys.FileKind.Dir {
+                collect_react_files(child, mut out)?
+            } else if e.kind == std.sys.FileKind.File && is_react_file(child) {
+                out.push(child.clone())
+            }
+        }
+    }
+}
+
+fn out_path_for(input_root: str, file_path: str, out_dir: str) -> str {
+    let rel = std.path.relative(input_root, file_path)
+    let use_rel = if rel == "" || rel == "." {
+        // Single file passed
+        let p_bytes: [u8] = file_path
+        let last_slash: u64 = 0u64
+        let i: u64 = 0u64
+        while i < p_bytes.len() {
+            if p_bytes[i] == 47u8 { last_slash = i + 1u64 }
+            i = i + 1u64
+        }
+        let tail: view str = file_path[last_slash..file_path.len()]
+        tail.to_owned()
+    } else {
+        rel
+    }
+    std.path.join(out_dir, use_rel)
+}
+
+/// Batch compile files using typed `std.sys.Fs` (testable against `std.sys.MemFs`).
+pub fn compile_path_to_fs(
+    input_path: str,
+    out_dir: Option<str>,
+    dump_hir: bool,
+    dump_scopes: bool,
+) -> (Vec<CompileOutput>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files = Vec.new<str>()
+    collect_react_files(input_path.clone(), mut files)?
+    let results = Vec.with_capacity<CompileOutput>(files.len())
+    let emitted_paths = Vec.with_capacity<str>(files.len())
+
+    if out_dir is .Some(dir) {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+
+    for f in move files {
+        let src = std.sys.Fs.read_text(f)?
+        let res = compile_source(src, dump_hir, dump_scopes)
+        if out_dir is .Some(dir) {
+            let dest = out_path_for(input_path, f, dir)
+            let parent = std.path.parent(dest) ?? ""
+            if parent.len() > 0u64 {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+            std.sys.write_text(dest, res.code)?
+            emitted_paths.push(move dest)
+        } else {
+            emitted_paths.push(move f)
+        }
+        results.push(move res)
+    }
+    (results, emitted_paths)
+}
+
+fn write_line(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(10u8)
+    try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn run_compile(
+    path: str,
+    out: Option<str>,
+    dump_hir: bool,
+    dump_scopes: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let pair = try {
+        compile_path_to_fs(path, out, dump_hir, dump_scopes)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("brc: io error")
+            return 1u8
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("brc: invalid utf-8 input")
+            return 1u8
+        }
+    }
+    let results = pair.0
+    let paths = pair.1
+    if out is .None {
+        let i: u64 = 0u64
+        while i < results.len() {
+            let r = results[i]
+            if dump_hir {
+                write_line(r.hir_json)
+            } else if dump_scopes {
+                write_line(r.scopes_json)
+            } else {
+                write_line(r.code)
+            }
+            i = i + 1u64
+        }
+    } else {
+        let msg = std.bytes.Bytes.new()
+        msg.push_str("compiled ")
+        msg.push_u64(paths.len())
+        msg.push_str(" file(s)")
+        write_line(msg.to_str() ?? "compiled")
+    }
+    0u8
+}
+
+fn run_bench_corpus(dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let files = Vec.new<str>()
+    let sources = Vec.new<str>()
+    let total_bytes: u64 = 0u64
+    let ok = try {
+        collect_react_files(dir, mut files)?
+        for f in move files {
+            let src = std.sys.Fs.read_text(f)?
+            total_bytes = total_bytes + src.len()
+            sources.push(move src)
+        }
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+        std.Malformed { .. } => false,
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("brc: failed to read corpus")
+        return 1u8
+    }
+
+    let n = sources.len()
+    let total_scopes: u64 = 0u64
+    let total_slots: u64 = 0u64
+    let total_bailouts: u64 = 0u64
+
+    let t = std.time.Timer.start()
+    for s in sources {
+        let res = compile_source(s, false, false)
+        total_scopes = total_scopes + res.scope_count_total.to_u64()
+        total_slots = total_slots + res.cache_slots_total.to_u64()
+        total_bailouts = total_bailouts + res.bailout_count.to_u64()
+    }
+    let elapsed_ns = t.elapsed_ns()
+    let elapsed_ms = elapsed_ns.to_f64() / 1000000.0
+    let ms_per_file = if n > 0u64 { elapsed_ms / n.to_f64() } else { 0.0 }
+    let files_per_sec = if elapsed_ns > 0u64 { n.to_f64() / (elapsed_ns.to_f64() / 1000000000.0) } else { 0.0 }
+    let mb_per_sec = if elapsed_ns > 0u64 {
+        (total_bytes.to_f64() / 1048576.0) / (elapsed_ns.to_f64() / 1000000000.0)
+    } else {
+        0.0
+    }
+
+    let b = std.bytes.Bytes.new()
+    b.push_str("files: ")
+    b.push_u64(n)
+    b.push_str("\nbytes: ")
+    b.push_u64(total_bytes)
+    b.push_str("\nscopes: ")
+    b.push_u64(total_scopes)
+    b.push_str("\ncache_slots: ")
+    b.push_u64(total_slots)
+    b.push_str("\nbailouts: ")
+    b.push_u64(total_bailouts)
+    b.push_str("\ntotal_ms: ${elapsed_ms}\nms_per_file: ${ms_per_file}\nfiles_per_sec: ${files_per_sec}\nmb_per_sec: ${mb_per_sec}")
+    write_line(b.to_str() ?? "")
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    cli.run<Cli> { cmd =>
+        match cmd {
+            Cli.Compile { path, out, dump_hir, dump_scopes } => {
+                run_compile(path, out, dump_hir, dump_scopes)
+            }
+            Cli.BenchCorpus { dir } => {
+                run_bench_corpus(dir)
+            }
+        }
+    }
+}

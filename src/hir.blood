@@ -1,0 +1,1036 @@
+namespace brc
+
+@derive(Copy, Eq, Show)
+pub enum PlaceKind {
+    Temp,
+    Local,
+    Param,
+    Global,
+}
+
+@derive(Copy)
+pub struct Place {
+    id: u32,
+    ident_id: u32,
+    name_start: u32,
+    name_end: u32,
+    version: u32,
+    ssa_id: u32,
+    kind: PlaceKind,
+    reactive: bool,
+    mutable: bool,
+    def_block: u32,
+    def_instr: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub enum InstrKind {
+    LoadParam,
+    LoadConst,
+    LoadGlobal,
+    LoadLocal,
+    StoreLocal,
+    DestructureProp,
+    PropertyLoad,
+    ComputedLoad,
+    BinaryOp,
+    UnaryOp,
+    PostfixOp,
+    CallExpr,
+    NewExpr,
+    ObjectExpr,
+    ArrayExpr,
+    SpreadExpr,
+    ArrowFn,
+    JsxElement,
+    JsxFragment,
+    JsxText,
+    Ternary,
+    AssignProp,
+}
+
+@derive(Copy)
+pub struct HirInstr {
+    id: u32,
+    lvalue: u32,
+    kind: InstrKind,
+    // Operand places or indices (meaning depends on kind)
+    op1: u32,
+    op2: u32,
+    op3: u32,
+    // List range in arg_places / obj_items / jsx_items
+    list_start: u32,
+    list_len: u32,
+    // Secondary list range (e.g. JSX children)
+    list2_start: u32,
+    list2_len: u32,
+    // Source span for literals, ops, prop names, tags, or AST node index
+    span_start: u32,
+    span_end: u32,
+    flags: u32,
+    block_id: u32,
+    reactive: bool,
+    allocates: bool,
+    scope_id: u32, // NONE_U32 if un-scoped
+}
+
+// HirInstr flags
+pub const HF_CONST: u32 = 1u32
+pub const HF_IS_HOOK: u32 = 2u32
+pub const HF_OPTIONAL: u32 = 4u32
+pub const HF_COMPONENT: u32 = 8u32
+pub const HF_SPREAD: u32 = 16u32
+pub const HF_SHORTHAND: u32 = 32u32
+pub const HF_BOOL_TRUE: u32 = 64u32
+pub const HF_REASSIGN: u32 = 128u32
+pub const HF_USE_MEMO: u32 = 256u32
+pub const HF_USE_CALLBACK: u32 = 512u32
+
+@derive(Copy)
+pub struct HirObjItem {
+    key_start: u32,
+    key_end: u32,
+    value_place: u32,
+    shorthand: bool,
+    spread: bool,
+    computed: bool,
+}
+
+@derive(Copy)
+pub struct HirJsxAttr {
+    name_start: u32,
+    name_end: u32,
+    value_place: u32, // NONE_U32 for boolean true
+    is_spread: bool,
+}
+
+@derive(Copy)
+pub struct PhiSource {
+    block_id: u32,
+    place_id: u32,
+}
+
+pub struct PhiNode {
+    place: u32,
+    ident_id: u32,
+    sources: Vec<PhiSource>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TermKind {
+    Unreachable,
+    Goto,
+    Branch,
+    Return,
+}
+
+@derive(Copy)
+pub struct Terminal {
+    kind: TermKind,
+    target: u32,      // Goto target, or Branch consequent
+    alternate: u32,   // Branch alternate
+    fallthrough: u32, // Branch merge / Return unused
+    value: u32,       // Branch test / Return value (NONE_U32 for bare return)
+}
+
+pub struct BasicBlock {
+    id: u32,
+    phis: Vec<PhiNode>,
+    instrs: Vec<u32>,
+    term: Terminal,
+    preds: Vec<u32>,
+    idom: u32,
+}
+
+@derive(Copy)
+pub struct ReactiveScope {
+    id: u32,
+    block_id: u32,
+    // Range within block.instrs [start_idx ..= end_idx]
+    start_idx: u32,
+    end_idx: u32,
+    deps_start: u32,
+    deps_len: u32,
+    decls_start: u32,
+    decls_len: u32,
+    // Cache slot base indices assigned in reactive pass
+    dep_slot_base: u32,
+    decl_slot_base: u32,
+}
+
+pub struct HirFn {
+    fn_idx: u32,
+    name_start: u32,
+    name_end: u32,
+    is_component: bool,
+    is_hook: bool,
+    hook_violation: bool,
+    violation_code: u8,
+    blocks: Vec<BasicBlock>,
+    instrs: Vec<HirInstr>,
+    places: Vec<Place>,
+    arg_places: Vec<u32>,
+    obj_items: Vec<HirObjItem>,
+    jsx_attrs: Vec<HirJsxAttr>,
+    jsx_children: Vec<u32>,
+    // Reactive scope data
+    scopes: Vec<ReactiveScope>,
+    scope_deps: Vec<u32>,
+    scope_decls: Vec<u32>,
+    cache_size: u32,
+    // Next synthetic identifier id
+    next_ident_id: u32,
+    // Ident name -> ident_id mapping (for lowering)
+    ident_names: Vec<str>,
+    // Extra place metadata: param index -> place id
+    param_places: Vec<u32>,
+    // ArrowFn AST node index -> free variable places (same order as instr list_start..list_len)
+}
+
+pub fn HirFn.new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_hk: bool, viol: bool, vcode: u8) -> HirFn {
+    HirFn {
+        fn_idx,
+        name_start,
+        name_end,
+        is_component: is_comp,
+        is_hook: is_hk,
+        hook_violation: viol,
+        violation_code: vcode,
+        blocks: Vec.new<BasicBlock>(),
+        instrs: Vec.new<HirInstr>(),
+        places: Vec.new<Place>(),
+        arg_places: Vec.new<u32>(),
+        obj_items: Vec.new<HirObjItem>(),
+        jsx_attrs: Vec.new<HirJsxAttr>(),
+        jsx_children: Vec.new<u32>(),
+        scopes: Vec.new<ReactiveScope>(),
+        scope_deps: Vec.new<u32>(),
+        scope_decls: Vec.new<u32>(),
+        cache_size: 0u32,
+        next_ident_id: 0u32,
+        ident_names: Vec.new<str>(),
+        param_places: Vec.new<u32>(),
+    }
+}
+
+pub fn hir_new_block(mut h: HirFn) -> u32 {
+    let id = h.blocks.len().to_u32()
+    h.blocks.push(BasicBlock {
+        id,
+        phis: Vec.new<PhiNode>(),
+        instrs: Vec.new<u32>(),
+        term: Terminal { kind: TermKind.Unreachable, target: NONE_U32, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32 },
+        preds: Vec.new<u32>(),
+        idom: NONE_U32,
+    })
+    id
+}
+
+pub fn hir_new_temp(mut h: HirFn, block_id: u32) -> u32 {
+    let id = h.places.len().to_u32()
+    let iid = h.next_ident_id
+    h.next_ident_id = iid + 1u32
+    h.places.push(Place {
+        id,
+        ident_id: iid,
+        name_start: NONE_U32,
+        name_end: NONE_U32,
+        version: 0u32,
+        ssa_id: id,
+        kind: PlaceKind.Temp,
+        reactive: false,
+        mutable: false,
+        def_block: block_id,
+        def_instr: NONE_U32,
+    })
+    id
+}
+
+pub fn hir_new_named_place(mut h: HirFn, ident_id: u32, ns: u32, ne: u32, kind: PlaceKind, block_id: u32) -> u32 {
+    let id = h.places.len().to_u32()
+    h.places.push(Place {
+        id,
+        ident_id,
+        name_start: ns,
+        name_end: ne,
+        version: 0u32,
+        ssa_id: id,
+        kind,
+        reactive: kind == PlaceKind.Param,
+        mutable: false,
+        def_block: block_id,
+        def_instr: NONE_U32,
+    })
+    id
+}
+
+pub fn hir_emit(mut h: HirFn, block_id: u32, move ins: HirInstr) -> u32 {
+    let id = h.instrs.len().to_u32()
+    ins.id = id
+    ins.block_id = block_id
+    ins.scope_id = NONE_U32
+    let lv = ins.lvalue
+    if lv != NONE_U32 && lv.to_u64() < h.places.len() {
+        h.places[lv.to_u64()].def_block = block_id
+        h.places[lv.to_u64()].def_instr = id
+    }
+    h.instrs.push(move ins)
+    h.blocks[block_id.to_u64()].instrs.push(id)
+    id
+}
+
+pub fn hir_blank_instr(lvalue: u32, kind: InstrKind) -> HirInstr {
+    HirInstr {
+        id: 0u32,
+        lvalue,
+        kind,
+        op1: NONE_U32,
+        op2: NONE_U32,
+        op3: NONE_U32,
+        list_start: 0u32,
+        list_len: 0u32,
+        list2_start: 0u32,
+        list2_len: 0u32,
+        span_start: NONE_U32,
+        span_end: NONE_U32,
+        flags: 0u32,
+        block_id: 0u32,
+        reactive: false,
+        allocates: false,
+        scope_id: NONE_U32,
+    }
+}
+
+struct Lowerer {
+    src: view str,
+    hir: HirFn,
+    cur_block: u32,
+    env: Map<str, u32>, // local name -> current place_id
+}
+
+fn l_intern_ident(mut l: Lowerer, move name: str) -> u32 {
+    let id = l.hir.next_ident_id
+    l.hir.next_ident_id = id + 1u32
+    l.hir.ident_names.push(move name)
+    id
+}
+
+fn l_bind_local(mut l: Lowerer, ns: u32, ne: u32, kind: PlaceKind) -> u32 {
+    let name: view str = span_text(l.src, ns, ne)
+    let owned = name.to_owned()
+    let existing = l.env.lookup(owned)
+    let iid = match existing {
+        .Some(ep) => l.hir.places[ep.to_u64()].ident_id,
+        .None => {
+            let ic = owned.clone()
+            l_intern_ident(mut l, move ic)
+        },
+    }
+    let pid = hir_new_named_place(mut l.hir, iid, ns, ne, kind, l.cur_block)
+    l.env.insert(move owned, pid)
+    pid
+}
+
+fn l_lookup_place(mut l: Lowerer, ns: u32, ne: u32) -> u32 {
+    let name: view str = span_text(l.src, ns, ne)
+    match l.env.lookup(name.to_owned()) {
+        .Some(pid) => pid,
+        .None => {
+            // Global reference (not locally defined)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            l.hir.places[lv.to_u64()].kind = PlaceKind.Global
+            l.hir.places[lv.to_u64()].name_start = ns
+            l.hir.places[lv.to_u64()].name_end = ne
+            let ins = hir_blank_instr(lv, InstrKind.LoadGlobal)
+            ins.span_start = ns
+            ins.span_end = ne
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+    }
+}
+
+fn l_block_terminated(l: Lowerer, bid: u32) -> bool {
+    l.hir.blocks[bid.to_u64()].term.kind != TermKind.Unreachable
+}
+
+fn l_collect_captures(l: Lowerer, ast: Ast, node_id: u32, mut out: Vec<u32>, mut bound: Set<str>) {
+    if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() { return }
+    let n = ast.nodes[node_id.to_u64()]
+    match n.kind {
+        NodeKind.Ident => {
+            let name: view str = span_text(l.src, n.start, n.end)
+            if !bound.contains(name) {
+                if l.env.get_view(name) is .Some(pid) {
+                    let p = pid.to_owned()
+                    if !out.contains(p) { out.push(p) }
+                }
+            }
+        }
+        NodeKind.ArrowFn => {
+            let inner = bound.clone()
+            let i: u32 = 0u32
+            while i < n.b {
+                let pr = ast.params[(n.a + i).to_u64()]
+                if pr.kind == 0u8 || pr.kind == 3u8 {
+                    let pn: view str = span_text(l.src, pr.name_start, pr.name_end)
+                    inner.insert(pn.to_owned())
+                } else {
+                    let j: u32 = 0u32
+                    while j < pr.props_len {
+                        let pp = ast.pat_props[(pr.props_start + j).to_u64()]
+                        let pn: view str = span_text(l.src, pp.local_start, pp.local_end)
+                        inner.insert(pn.to_owned())
+                        j = j + 1u32
+                    }
+                }
+                i = i + 1u32
+            }
+            l_collect_captures(l, ast, n.c, mut out, mut inner)
+        }
+        NodeKind.VarDecl => {
+            l_collect_captures(l, ast, n.c, mut out, mut bound)
+            if (n.flags & FLAG_SHORTHAND) != 0u32 {
+                let j: u32 = 0u32
+                while j < n.b {
+                    let pp = ast.pat_props[(n.a + j).to_u64()]
+                    let pn: view str = span_text(l.src, pp.local_start, pp.local_end)
+                    bound.insert(pn.to_owned())
+                    j = j + 1u32
+                }
+            } else {
+                let vn: view str = span_text(l.src, n.name_start, n.name_end)
+                let _ = bound.insert(vn.to_owned())
+            }
+        }
+        NodeKind.BlockStmt => {
+            let i: u32 = 0u32
+            while i < n.b {
+                l_collect_captures(l, ast, ast.children[(n.a + i).to_u64()], mut out, mut bound)
+                i = i + 1u32
+            }
+        }
+        NodeKind.Call => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            let i: u32 = 0u32
+            while i < n.c {
+                l_collect_captures(l, ast, ast.children[(n.b + i).to_u64()], mut out, mut bound)
+                i = i + 1u32
+            }
+        }
+        NodeKind.ObjectExpr => {
+            let i: u32 = 0u32
+            while i < n.b {
+                let e = ast.obj_entries[(n.a + i).to_u64()]
+                l_collect_captures(l, ast, e.value_expr, mut out, mut bound)
+                i = i + 1u32
+            }
+        }
+        NodeKind.ArrayExpr => {
+            let i: u32 = 0u32
+            while i < n.b {
+                l_collect_captures(l, ast, ast.children[(n.a + i).to_u64()], mut out, mut bound)
+                i = i + 1u32
+            }
+        }
+        NodeKind.JsxElement => {
+            let i: u32 = 0u32
+            while i < n.b {
+                let at = ast.jsx_attrs[(n.a + i).to_u64()]
+                l_collect_captures(l, ast, at.value_expr, mut out, mut bound)
+                i = i + 1u32
+            }
+            let j: u32 = 0u32
+            while j < n.d {
+                l_collect_captures(l, ast, ast.children[(n.c + j).to_u64()], mut out, mut bound)
+                j = j + 1u32
+            }
+        }
+        NodeKind.JsxFragment => {
+            let j: u32 = 0u32
+            while j < n.d {
+                l_collect_captures(l, ast, ast.children[(n.c + j).to_u64()], mut out, mut bound)
+                j = j + 1u32
+            }
+        }
+        NodeKind.Binary => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            l_collect_captures(l, ast, n.b, mut out, mut bound)
+        }
+        NodeKind.Assign => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            l_collect_captures(l, ast, n.b, mut out, mut bound)
+        }
+        NodeKind.Computed => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            l_collect_captures(l, ast, n.b, mut out, mut bound)
+        }
+        NodeKind.Ternary => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            l_collect_captures(l, ast, n.b, mut out, mut bound)
+            l_collect_captures(l, ast, n.c, mut out, mut bound)
+        }
+        NodeKind.Unary => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.Postfix => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.Member => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.SpreadExpr => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.JsxExpr => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.ExprStmt => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.ReturnStmt => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.NewExpr => l_collect_captures(l, ast, n.a, mut out, mut bound),
+        NodeKind.IfStmt => {
+            l_collect_captures(l, ast, n.a, mut out, mut bound)
+            l_collect_captures(l, ast, n.b, mut out, mut bound)
+            l_collect_captures(l, ast, n.c, mut out, mut bound)
+        }
+        _ => {}
+    }
+}
+
+fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
+    if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() {
+        let lv = hir_new_temp(mut l.hir, l.cur_block)
+        let ins = hir_blank_instr(lv, InstrKind.LoadConst)
+        hir_emit(mut l.hir, l.cur_block, move ins)
+        return lv
+    }
+    let n = ast.nodes[node_id.to_u64()]
+    match n.kind {
+        NodeKind.Ident => l_lookup_place(mut l, n.start, n.end),
+        NodeKind.Num | NodeKind.Str | NodeKind.Template | NodeKind.Bool | NodeKind.Null | NodeKind.Undefined => {
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.LoadConst)
+            ins.span_start = n.start
+            ins.span_end = n.end
+            if (n.flags & FLAG_BOOL_TRUE) != 0u32 { ins.flags = HF_BOOL_TRUE }
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Member => {
+            let obj = l_lower_expr(mut l, ast, n.a)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.PropertyLoad)
+            ins.op1 = obj
+            ins.span_start = n.name_start
+            ins.span_end = n.name_end
+            if (n.flags & FLAG_OPTIONAL) != 0u32 { ins.flags = HF_OPTIONAL }
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Computed => {
+            let obj = l_lower_expr(mut l, ast, n.a)
+            let key = l_lower_expr(mut l, ast, n.b)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.ComputedLoad)
+            ins.op1 = obj
+            ins.op2 = key
+            if (n.flags & FLAG_OPTIONAL) != 0u32 { ins.flags = HF_OPTIONAL }
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Binary => {
+            let left = l_lower_expr(mut l, ast, n.a)
+            let right = l_lower_expr(mut l, ast, n.b)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.BinaryOp)
+            ins.op1 = left
+            ins.op2 = right
+            ins.span_start = n.name_start
+            ins.span_end = n.name_end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Unary => {
+            let arg = l_lower_expr(mut l, ast, n.a)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.UnaryOp)
+            ins.op1 = arg
+            ins.span_start = n.name_start
+            ins.span_end = n.name_end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Postfix => {
+            let arg = l_lower_expr(mut l, ast, n.a)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.PostfixOp)
+            ins.op1 = arg
+            ins.span_start = n.name_start
+            ins.span_end = n.name_end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.SpreadExpr => {
+            let arg = l_lower_expr(mut l, ast, n.a)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.SpreadExpr)
+            ins.op1 = arg
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.NewExpr => {
+            let inner = l_lower_expr(mut l, ast, n.a)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.NewExpr)
+            ins.op1 = inner
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Ternary => {
+            let cond = l_lower_expr(mut l, ast, n.a)
+            let cons = l_lower_expr(mut l, ast, n.b)
+            let alt = l_lower_expr(mut l, ast, n.c)
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.Ternary)
+            ins.op1 = cond
+            ins.op2 = cons
+            ins.op3 = alt
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.Assign => {
+            let lhs = ast.nodes[n.a.to_u64()]
+            let val = l_lower_expr(mut l, ast, n.b)
+            if lhs.kind == NodeKind.Ident {
+                let target = l_bind_local(mut l, lhs.start, lhs.end, PlaceKind.Local)
+                let ins = hir_blank_instr(target, InstrKind.StoreLocal)
+                ins.op1 = target
+                ins.op2 = val
+                ins.flags = HF_REASSIGN
+                ins.span_start = n.name_start
+                ins.span_end = n.name_end
+                let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+                target
+            } else {
+                let obj_p = l_lower_expr(mut l, ast, n.a)
+                let lv = hir_new_temp(mut l.hir, l.cur_block)
+                let ins = hir_blank_instr(lv, InstrKind.AssignProp)
+                ins.op1 = obj_p
+                ins.op2 = val
+                ins.span_start = n.name_start
+                ins.span_end = n.name_end
+                let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+                lv
+            }
+        }
+        NodeKind.Call => {
+            let callee = l_lower_expr(mut l, ast, n.a)
+            let tmp_args = Vec.new<u32>()
+            let i: u32 = 0u32
+            while i < n.c {
+                tmp_args.push(l_lower_expr(mut l, ast, ast.children[(n.b + i).to_u64()]))
+                i = i + 1u32
+            }
+            let ls = l.hir.arg_places.len().to_u32()
+            let ll = tmp_args.len().to_u32()
+            for a in move tmp_args { l.hir.arg_places.push(a) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.CallExpr)
+            ins.op1 = callee
+            ins.list_start = ls
+            ins.list_len = ll
+            let flags: u32 = 0u32
+            if (n.flags & FLAG_OPTIONAL) != 0u32 { flags = flags + HF_OPTIONAL }
+            if (n.flags & FLAG_IS_HOOK_CALL) != 0u32 {
+                flags = flags + HF_IS_HOOK
+                let cn = ast.nodes[n.a.to_u64()]
+                let cname: view str = span_text(l.src, cn.start, cn.end)
+                if cname == "useMemo" { flags = flags + HF_USE_MEMO }
+                else if cname == "useCallback" { flags = flags + HF_USE_CALLBACK }
+            }
+            ins.flags = flags
+            // Preserve AST node index for call fallback
+            ins.span_start = node_id
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.ObjectExpr => {
+            let tmp_items = Vec.new<HirObjItem>()
+            let i: u32 = 0u32
+            while i < n.b {
+                let e = ast.obj_entries[(n.a + i).to_u64()]
+                let vp = l_lower_expr(mut l, ast, e.value_expr)
+                tmp_items.push(HirObjItem {
+                    key_start: e.key_start,
+                    key_end: e.key_end,
+                    value_place: vp,
+                    shorthand: e.shorthand,
+                    spread: e.spread,
+                    computed: e.computed,
+                })
+                i = i + 1u32
+            }
+            let ls = l.hir.obj_items.len().to_u32()
+            let ll = tmp_items.len().to_u32()
+            for it in move tmp_items { l.hir.obj_items.push(move it) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.ObjectExpr)
+            ins.list_start = ls
+            ins.list_len = ll
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.ArrayExpr => {
+            let tmp_items = Vec.new<u32>()
+            let i: u32 = 0u32
+            while i < n.b {
+                tmp_items.push(l_lower_expr(mut l, ast, ast.children[(n.a + i).to_u64()]))
+                i = i + 1u32
+            }
+            let ls = l.hir.arg_places.len().to_u32()
+            let ll = tmp_items.len().to_u32()
+            for it in move tmp_items { l.hir.arg_places.push(it) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.ArrayExpr)
+            ins.list_start = ls
+            ins.list_len = ll
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.ArrowFn => {
+            let caps = Vec.new<u32>()
+            let bound = Set.new<str>()
+            let i: u32 = 0u32
+            while i < n.b {
+                let pr = ast.params[(n.a + i).to_u64()]
+                if pr.kind == 0u8 || pr.kind == 3u8 {
+                    let pn: view str = span_text(l.src, pr.name_start, pr.name_end)
+                    bound.insert(pn.to_owned())
+                } else {
+                    let j: u32 = 0u32
+                    while j < pr.props_len {
+                        let pp = ast.pat_props[(pr.props_start + j).to_u64()]
+                        let pn: view str = span_text(l.src, pp.local_start, pp.local_end)
+                        bound.insert(pn.to_owned())
+                        j = j + 1u32
+                    }
+                }
+                i = i + 1u32
+            }
+            l_collect_captures(l, ast, n.c, mut caps, mut bound)
+            let ls = l.hir.arg_places.len().to_u32()
+            let ll = caps.len().to_u32()
+            for c in move caps { l.hir.arg_places.push(c) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.ArrowFn)
+            ins.op1 = node_id // AST index of arrow fn
+            ins.list_start = ls
+            ins.list_len = ll
+            ins.span_start = n.start
+            ins.span_end = n.end
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.JsxText => {
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.JsxText)
+            ins.span_start = n.start
+            ins.span_end = n.end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.JsxExpr => l_lower_expr(mut l, ast, n.a),
+        NodeKind.JsxFragment => {
+            let tmp_kids = Vec.new<u32>()
+            let j: u32 = 0u32
+            while j < n.d {
+                tmp_kids.push(l_lower_expr(mut l, ast, ast.children[(n.c + j).to_u64()]))
+                j = j + 1u32
+            }
+            let ks = l.hir.jsx_children.len().to_u32()
+            let kl = tmp_kids.len().to_u32()
+            for k in move tmp_kids { l.hir.jsx_children.push(k) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.JsxFragment)
+            ins.list2_start = ks
+            ins.list2_len = kl
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        NodeKind.JsxElement => {
+            let tmp_attrs = Vec.new<HirJsxAttr>()
+            let i: u32 = 0u32
+            while i < n.b {
+                let at = ast.jsx_attrs[(n.a + i).to_u64()]
+                let vp = if at.value_expr == NONE_U32 { NONE_U32 } else { l_lower_expr(mut l, ast, at.value_expr) }
+                tmp_attrs.push(HirJsxAttr {
+                    name_start: at.name_start,
+                    name_end: at.name_end,
+                    value_place: vp,
+                    is_spread: at.is_spread,
+                })
+                i = i + 1u32
+            }
+            let tmp_kids = Vec.new<u32>()
+            let j: u32 = 0u32
+            while j < n.d {
+                tmp_kids.push(l_lower_expr(mut l, ast, ast.children[(n.c + j).to_u64()]))
+                j = j + 1u32
+            }
+            let as_ = l.hir.jsx_attrs.len().to_u32()
+            let al = tmp_attrs.len().to_u32()
+            for a in move tmp_attrs { l.hir.jsx_attrs.push(move a) }
+            let ks = l.hir.jsx_children.len().to_u32()
+            let kl = tmp_kids.len().to_u32()
+            for k in move tmp_kids { l.hir.jsx_children.push(k) }
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.JsxElement)
+            ins.span_start = n.name_start
+            ins.span_end = n.name_end
+            ins.list_start = as_
+            ins.list_len = al
+            ins.list2_start = ks
+            ins.list2_len = kl
+            if (n.flags & FLAG_IS_COMPONENT) != 0u32 { ins.flags = HF_COMPONENT }
+            ins.allocates = true
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+        _ => {
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.LoadConst)
+            ins.span_start = n.start
+            ins.span_end = n.end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            lv
+        }
+    }
+}
+
+fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
+    if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() { return }
+    if l_block_terminated(l, l.cur_block) { return }
+    let n = ast.nodes[node_id.to_u64()]
+    match n.kind {
+        NodeKind.EmptyStmt => {}
+        NodeKind.BlockStmt => {
+            let i: u32 = 0u32
+            while i < n.b {
+                l_lower_stmt(mut l, ast, ast.children[(n.a + i).to_u64()])
+                i = i + 1u32
+            }
+        }
+        NodeKind.ExprStmt => {
+            let _ = l_lower_expr(mut l, ast, n.a)
+        }
+        NodeKind.ReturnStmt => {
+            let val = if n.a != NONE_U32 { l_lower_expr(mut l, ast, n.a) } else { NONE_U32 }
+            l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                kind: TermKind.Return,
+                target: NONE_U32,
+                alternate: NONE_U32,
+                fallthrough: NONE_U32,
+                value: val,
+            }
+        }
+        NodeKind.VarDecl => {
+            let is_const = (n.flags & FLAG_CONST) != 0u32
+            if (n.flags & FLAG_SHORTHAND) != 0u32 {
+                // Destructuring const { a, b } = expr  OR  const [state, setState] = useState(0)
+                let init_p = l_lower_expr(mut l, ast, n.c)
+                let is_arr = (n.flags & FLAG_ARRAY_PAT) != 0u32
+                let j: u32 = 0u32
+                while j < n.b {
+                    let pp = ast.pat_props[(n.a + j).to_u64()]
+                    let def_p = if pp.default_expr != NONE_U32 { l_lower_expr(mut l, ast, pp.default_expr) } else { NONE_U32 }
+                    let target = l_bind_local(mut l, pp.local_start, pp.local_end, PlaceKind.Local)
+                    let ins = hir_blank_instr(target, InstrKind.DestructureProp)
+                    ins.op1 = init_p
+                    ins.op2 = def_p
+                    ins.op3 = j // index for array destructure
+                    ins.span_start = pp.key_start
+                    ins.span_end = pp.key_end
+                    let fl: u32 = 0u32
+                    if is_const { fl = fl + HF_CONST }
+                    if is_arr { fl = fl + HF_SHORTHAND }
+                    if pp.is_rest { fl = fl + HF_SPREAD }
+                    ins.flags = fl
+                    let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+                    j = j + 1u32
+                }
+            } else {
+                let init_p = if n.c != NONE_U32 { l_lower_expr(mut l, ast, n.c) } else {
+                    let u = hir_new_temp(mut l.hir, l.cur_block)
+                    hir_emit(mut l.hir, l.cur_block, hir_blank_instr(u, InstrKind.LoadConst))
+                    u
+                }
+                let target = l_bind_local(mut l, n.name_start, n.name_end, PlaceKind.Local)
+                let ins = hir_blank_instr(target, InstrKind.StoreLocal)
+                ins.op1 = target
+                ins.op2 = init_p
+                if is_const { ins.flags = HF_CONST }
+                let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+            }
+        }
+        NodeKind.IfStmt => {
+            let test_p = l_lower_expr(mut l, ast, n.a)
+            let branch_bb = l.cur_block
+            let cons_bb = hir_new_block(mut l.hir)
+            let merge_bb = hir_new_block(mut l.hir)
+            let has_alt = n.c != NONE_U32
+            let alt_bb = if has_alt { hir_new_block(mut l.hir) } else { merge_bb }
+
+            l.hir.blocks[branch_bb.to_u64()].term = Terminal {
+                kind: TermKind.Branch,
+                target: cons_bb,
+                alternate: alt_bb,
+                fallthrough: merge_bb,
+                value: test_p,
+            }
+
+            let saved_env = l.env.clone()
+            l.cur_block = cons_bb
+            l_lower_stmt(mut l, ast, n.b)
+            if !l_block_terminated(l, l.cur_block) {
+                l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                    kind: TermKind.Goto, target: merge_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                }
+            }
+
+            if has_alt {
+                l.env = saved_env.clone()
+                l.cur_block = alt_bb
+                l_lower_stmt(mut l, ast, n.c)
+                if !l_block_terminated(l, l.cur_block) {
+                    l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                        kind: TermKind.Goto, target: merge_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                    }
+                }
+            }
+            l.env = move saved_env
+            l.cur_block = merge_bb
+        }
+        NodeKind.ForStmt | NodeKind.ForOfStmt | NodeKind.WhileStmt => {
+            // Lower loop cleanly into header/body/exit blocks
+            let header_bb = hir_new_block(mut l.hir)
+            let body_bb = hir_new_block(mut l.hir)
+            let exit_bb = hir_new_block(mut l.hir)
+            if n.kind == NodeKind.ForStmt && n.a != NONE_U32 {
+                l_lower_stmt(mut l, ast, n.a)
+            }
+            l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                kind: TermKind.Goto, target: header_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+            }
+            l.cur_block = header_bb
+            let test_expr = match n.kind {
+                NodeKind.ForStmt => n.b,
+                NodeKind.ForOfStmt => n.a,
+                _ => n.a,
+            }
+            let test_p = if test_expr != NONE_U32 { l_lower_expr(mut l, ast, test_expr) } else {
+                let c = hir_new_temp(mut l.hir, l.cur_block)
+                let ins = hir_blank_instr(c, InstrKind.LoadConst)
+                ins.flags = HF_BOOL_TRUE
+                let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+                c
+            }
+            l.hir.blocks[header_bb.to_u64()].term = Terminal {
+                kind: TermKind.Branch, target: body_bb, alternate: exit_bb, fallthrough: exit_bb, value: test_p,
+            }
+            l.cur_block = body_bb
+            let body_node = match n.kind {
+                NodeKind.ForStmt => n.d,
+                _ => n.b,
+            }
+            l_lower_stmt(mut l, ast, body_node)
+            if n.kind == NodeKind.ForStmt && n.c != NONE_U32 && !l_block_terminated(l, l.cur_block) {
+                l_lower_expr(mut l, ast, n.c)
+            }
+            if !l_block_terminated(l, l.cur_block) {
+                l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                    kind: TermKind.Goto, target: header_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                }
+            }
+            l.cur_block = exit_bb
+        }
+        _ => {}
+    }
+}
+
+pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
+    let fi = ast.fns[fn_idx.to_u64()]
+    let hir = HirFn.new(fn_idx, fi.name_start, fi.name_end, fi.is_component, fi.is_hook, fi.hook_violation, fi.violation_code)
+    let entry = hir_new_block(mut hir)
+    let l = Lowerer {
+        src,
+        hir: move hir,
+        cur_block: entry,
+        env: Map.new<str, u32>(),
+    }
+
+    // Lower parameters (including destructured props)
+    let i: u32 = 0u32
+    while i < fi.params_len {
+        let pr = ast.params[(fi.params_start + i).to_u64()]
+        if pr.kind == 0u8 || pr.kind == 3u8 {
+            let p_id = l_bind_local(mut l, pr.name_start, pr.name_end, PlaceKind.Param)
+            let ins = hir_blank_instr(p_id, InstrKind.LoadParam)
+            ins.op1 = i
+            ins.span_start = pr.name_start
+            ins.span_end = pr.name_end
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            l.hir.param_places.push(p_id)
+        } else {
+            // Destructured param: create synthetic param place + DestructureProp per field
+            let p_id = hir_new_temp(mut l.hir, l.cur_block)
+            l.hir.places[p_id.to_u64()].kind = PlaceKind.Param
+            l.hir.places[p_id.to_u64()].reactive = true
+            let ins = hir_blank_instr(p_id, InstrKind.LoadParam)
+            ins.op1 = i
+            ins.flags = HF_SHORTHAND
+            hir_emit(mut l.hir, l.cur_block, move ins)
+            l.hir.param_places.push(p_id)
+            let j: u32 = 0u32
+            while j < pr.props_len {
+                let pp = ast.pat_props[(pr.props_start + j).to_u64()]
+                let def_p = if pp.default_expr != NONE_U32 { l_lower_expr(mut l, ast, pp.default_expr) } else { NONE_U32 }
+                let local_p = l_bind_local(mut l, pp.local_start, pp.local_end, PlaceKind.Param)
+                let dins = hir_blank_instr(local_p, InstrKind.DestructureProp)
+                dins.op1 = p_id
+                dins.op2 = def_p
+                dins.op3 = j
+                dins.span_start = pp.key_start
+                dins.span_end = pp.key_end
+                if pp.is_rest { dins.flags = HF_SPREAD }
+                hir_emit(mut l.hir, l.cur_block, move dins)
+                j = j + 1u32
+            }
+        }
+        i = i + 1u32
+    }
+
+    // Lower body
+    if fi.body_node != NONE_U32 && fi.body_node.to_u64() < ast.nodes.len() {
+        let bn = ast.nodes[fi.body_node.to_u64()]
+        if bn.kind == NodeKind.BlockStmt {
+            l_lower_stmt(mut l, ast, fi.body_node)
+        } else {
+            // Arrow expression body: implicit return
+            let rv = l_lower_expr(mut l, ast, fi.body_node)
+            l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                kind: TermKind.Return,
+                target: NONE_U32,
+                alternate: NONE_U32,
+                fallthrough: NONE_U32,
+                value: rv,
+            }
+        }
+    }
+
+    if !l_block_terminated(l, l.cur_block) {
+        l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+            kind: TermKind.Return,
+            target: NONE_U32,
+            alternate: NONE_U32,
+            fallthrough: NONE_U32,
+            value: NONE_U32,
+        }
+    }
+
+    l.hir
+}

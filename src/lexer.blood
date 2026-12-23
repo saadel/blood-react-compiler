@@ -1,0 +1,389 @@
+namespace brc
+
+@derive(Copy, Eq, Show)
+pub enum TokKind {
+    Eof,
+    Ident,
+    Num,
+    Str,
+    Template,
+    // Keywords
+    KwImport,
+    KwExport,
+    KwDefault,
+    KwFrom,
+    KwAs,
+    KwFunction,
+    KwReturn,
+    KwConst,
+    KwLet,
+    KwVar,
+    KwIf,
+    KwElse,
+    KwFor,
+    KwOf,
+    KwIn,
+    KwWhile,
+    KwDo,
+    KwSwitch,
+    KwCase,
+    KwBreak,
+    KwContinue,
+    KwTrue,
+    KwFalse,
+    KwNull,
+    KwUndefined,
+    KwType,
+    KwInterface,
+    KwNew,
+    KwTypeof,
+    KwVoid,
+    KwAsync,
+    KwAwait,
+    KwReadonly,
+    KwExtends,
+    KwImplements,
+    // Delimiters
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Comma,
+    Semi,
+    Colon,
+    Dot,
+    Spread,
+    Question,
+    QuestionDot,
+    Nullish,
+    Arrow,
+    // Operators
+    Eq,
+    EqEq,
+    EqEqEq,
+    Bang,
+    BangEq,
+    BangEqEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    Plus,
+    PlusPlus,
+    PlusEq,
+    Minus,
+    MinusMinus,
+    MinusEq,
+    Star,
+    StarEq,
+    Slash,
+    SlashEq,
+    Percent,
+    Amp,
+    AmpAmp,
+    Pipe,
+    PipePipe,
+    Caret,
+    Tilde,
+    // JSX specific
+    SlashGt,
+    LtSlash,
+    Unknown,
+}
+
+@derive(Copy)
+pub struct Token {
+    kind: TokKind,
+    start: u32,
+    len: u32,
+    line: u32,
+}
+
+pub fn token_text(src: str, tok: Token) -> view str {
+    let s = tok.start.to_u64()
+    let e = s + tok.len.to_u64()
+    src[s..e]
+}
+
+fn is_alpha(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || b == 95u8 || b == 36u8
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+fn is_alnum(b: u8) -> bool {
+    is_alpha(b) || is_digit(b)
+}
+
+fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+}
+
+fn kw_kind(s: view str) -> TokKind {
+    match s {
+        "import" => TokKind.KwImport,
+        "export" => TokKind.KwExport,
+        "default" => TokKind.KwDefault,
+        "from" => TokKind.KwFrom,
+        "as" => TokKind.KwAs,
+        "function" => TokKind.KwFunction,
+        "return" => TokKind.KwReturn,
+        "const" => TokKind.KwConst,
+        "let" => TokKind.KwLet,
+        "var" => TokKind.KwVar,
+        "if" => TokKind.KwIf,
+        "else" => TokKind.KwElse,
+        "for" => TokKind.KwFor,
+        "of" => TokKind.KwOf,
+        "in" => TokKind.KwIn,
+        "while" => TokKind.KwWhile,
+        "do" => TokKind.KwDo,
+        "switch" => TokKind.KwSwitch,
+        "case" => TokKind.KwCase,
+        "break" => TokKind.KwBreak,
+        "continue" => TokKind.KwContinue,
+        "true" => TokKind.KwTrue,
+        "false" => TokKind.KwFalse,
+        "null" => TokKind.KwNull,
+        "undefined" => TokKind.KwUndefined,
+        "type" => TokKind.KwType,
+        "interface" => TokKind.KwInterface,
+        "new" => TokKind.KwNew,
+        "typeof" => TokKind.KwTypeof,
+        "void" => TokKind.KwVoid,
+        "async" => TokKind.KwAsync,
+        "await" => TokKind.KwAwait,
+        "readonly" => TokKind.KwReadonly,
+        "extends" => TokKind.KwExtends,
+        "implements" => TokKind.KwImplements,
+        _ => TokKind.Ident,
+    }
+}
+
+pub struct Lexer {
+    src: [u8],
+    pos: u64,
+    line: u32,
+}
+
+pub fn lex_all(src: str) -> Vec<Token> {
+    let bytes: [u8] = src
+    let n = bytes.len()
+    let toks = Vec.with_capacity<Token>(n / 3u64 + 8u64)
+    let pos: u64 = 0u64
+    let line: u32 = 1u32
+
+    while pos < n {
+        let b = bytes[pos]
+        // Whitespace
+        if b == 32u8 || b == 9u8 || b == 13u8 {
+            pos = pos + 1u64
+        } else if b == 10u8 {
+            line = line + 1u32
+            pos = pos + 1u64
+        } else if b == 47u8 && pos + 1u64 < n && bytes[pos + 1u64] == 47u8 {
+            // Line comment //
+            pos = pos + 2u64
+            while pos < n && bytes[pos] != 10u8 {
+                pos = pos + 1u64
+            }
+        } else if b == 47u8 && pos + 1u64 < n && bytes[pos + 1u64] == 42u8 {
+            // Block comment /* ... */
+            pos = pos + 2u64
+            while pos + 1u64 < n && !(bytes[pos] == 42u8 && bytes[pos + 1u64] == 47u8) {
+                if bytes[pos] == 10u8 {
+                    line = line + 1u32
+                }
+                pos = pos + 1u64
+            }
+            if pos + 1u64 < n {
+                pos = pos + 2u64
+            } else {
+                pos = n
+            }
+        } else if is_alpha(b) {
+            let start = pos
+            pos = pos + 1u64
+            while pos < n && is_alnum(bytes[pos]) {
+                pos = pos + 1u64
+            }
+            let text: view str = src[start..pos]
+            let kind = kw_kind(text)
+            toks.push(Token { kind, start: start.to_u32(), len: (pos - start).to_u32(), line })
+        } else if is_digit(b) {
+            let start = pos
+            if b == 48u8 && pos + 1u64 < n && (bytes[pos + 1u64] == 120u8 || bytes[pos + 1u64] == 88u8) {
+                pos = pos + 2u64
+                while pos < n && is_hex(bytes[pos]) {
+                    pos = pos + 1u64
+                }
+            } else {
+                pos = pos + 1u64
+                while pos < n && (is_digit(bytes[pos]) || bytes[pos] == 95u8) {
+                    pos = pos + 1u64
+                }
+                if pos + 1u64 < n && bytes[pos] == 46u8 && is_digit(bytes[pos + 1u64]) {
+                    pos = pos + 1u64
+                    while pos < n && is_digit(bytes[pos]) {
+                        pos = pos + 1u64
+                    }
+                }
+                if pos < n && (bytes[pos] == 101u8 || bytes[pos] == 69u8) {
+                    pos = pos + 1u64
+                    if pos < n && (bytes[pos] == 43u8 || bytes[pos] == 45u8) {
+                        pos = pos + 1u64
+                    }
+                    while pos < n && is_digit(bytes[pos]) {
+                        pos = pos + 1u64
+                    }
+                }
+            }
+            toks.push(Token { kind: TokKind.Num, start: start.to_u32(), len: (pos - start).to_u32(), line })
+        } else if b == 34u8 || b == 39u8 {
+            // Single or double quoted string
+            let quote = b
+            let start = pos
+            let start_line = line
+            pos = pos + 1u64
+            while pos < n && bytes[pos] != quote {
+                if bytes[pos] == 92u8 && pos + 1u64 < n {
+                    if bytes[pos + 1u64] == 10u8 { line = line + 1u32 }
+                    pos = pos + 2u64
+                } else {
+                    if bytes[pos] == 10u8 { line = line + 1u32 }
+                    pos = pos + 1u64
+                }
+            }
+            if pos < n { pos = pos + 1u64 }
+            toks.push(Token { kind: TokKind.Str, start: start.to_u32(), len: (pos - start).to_u32(), line: start_line })
+        } else if b == 96u8 {
+            // Template literal `...` (balances ${...} nesting)
+            let start = pos
+            let start_line = line
+            pos = pos + 1u64
+            let depth: u32 = 0u32
+            while pos < n {
+                let c = bytes[pos]
+                if c == 92u8 && pos + 1u64 < n {
+                    if bytes[pos + 1u64] == 10u8 { line = line + 1u32 }
+                    pos = pos + 2u64
+                } else if c == 96u8 && depth == 0u32 {
+                    pos = pos + 1u64
+                    break
+                } else if c == 36u8 && pos + 1u64 < n && bytes[pos + 1u64] == 123u8 {
+                    depth = depth + 1u32
+                    pos = pos + 2u64
+                } else if c == 123u8 && depth > 0u32 {
+                    depth = depth + 1u32
+                    pos = pos + 1u64
+                } else if c == 125u8 && depth > 0u32 {
+                    depth = depth - 1u32
+                    pos = pos + 1u64
+                } else {
+                    if c == 10u8 { line = line + 1u32 }
+                    pos = pos + 1u64
+                }
+            }
+            toks.push(Token { kind: TokKind.Template, start: start.to_u32(), len: (pos - start).to_u32(), line: start_line })
+        } else {
+            let start = pos
+            let next: u8 = if pos + 1u64 < n { bytes[pos + 1u64] } else { 0u8 }
+            let next2: u8 = if pos + 2u64 < n { bytes[pos + 2u64] } else { 0u8 }
+            let kind = TokKind.Unknown
+            let adv: u64 = 1u64
+            if b == 40u8 { kind = TokKind.LParen }
+            else if b == 41u8 { kind = TokKind.RParen }
+            else if b == 123u8 { kind = TokKind.LBrace }
+            else if b == 125u8 { kind = TokKind.RBrace }
+            else if b == 91u8 { kind = TokKind.LBracket }
+            else if b == 93u8 { kind = TokKind.RBracket }
+            else if b == 44u8 { kind = TokKind.Comma }
+            else if b == 59u8 { kind = TokKind.Semi }
+            else if b == 58u8 { kind = TokKind.Colon }
+            else if b == 94u8 { kind = TokKind.Caret }
+            else if b == 126u8 { kind = TokKind.Tilde }
+            else if b == 37u8 { kind = TokKind.Percent }
+            else if b == 46u8 {
+                if next == 46u8 && next2 == 46u8 { kind = TokKind.Spread; adv = 3u64 }
+                else { kind = TokKind.Dot }
+            } else if b == 63u8 {
+                if next == 46u8 { kind = TokKind.QuestionDot; adv = 2u64 }
+                else if next == 63u8 { kind = TokKind.Nullish; adv = 2u64 }
+                else { kind = TokKind.Question }
+            } else if b == 61u8 {
+                if next == 62u8 { kind = TokKind.Arrow; adv = 2u64 }
+                else if next == 61u8 && next2 == 61u8 { kind = TokKind.EqEqEq; adv = 3u64 }
+                else if next == 61u8 { kind = TokKind.EqEq; adv = 2u64 }
+                else { kind = TokKind.Eq }
+            } else if b == 33u8 {
+                if next == 61u8 && next2 == 61u8 { kind = TokKind.BangEqEq; adv = 3u64 }
+                else if next == 61u8 { kind = TokKind.BangEq; adv = 2u64 }
+                else { kind = TokKind.Bang }
+            } else if b == 60u8 {
+                if next == 47u8 { kind = TokKind.LtSlash; adv = 2u64 }
+                else if next == 61u8 { kind = TokKind.LtEq; adv = 2u64 }
+                else { kind = TokKind.Lt }
+            } else if b == 62u8 {
+                if next == 61u8 { kind = TokKind.GtEq; adv = 2u64 }
+                else { kind = TokKind.Gt }
+            } else if b == 43u8 {
+                if next == 43u8 { kind = TokKind.PlusPlus; adv = 2u64 }
+                else if next == 61u8 { kind = TokKind.PlusEq; adv = 2u64 }
+                else { kind = TokKind.Plus }
+            } else if b == 45u8 {
+                if next == 45u8 { kind = TokKind.MinusMinus; adv = 2u64 }
+                else if next == 61u8 { kind = TokKind.MinusEq; adv = 2u64 }
+                else { kind = TokKind.Minus }
+            } else if b == 42u8 {
+                if next == 61u8 { kind = TokKind.StarEq; adv = 2u64 }
+                else { kind = TokKind.Star }
+            } else if b == 47u8 {
+                if next == 62u8 { kind = TokKind.SlashGt; adv = 2u64 }
+                else if next == 61u8 { kind = TokKind.SlashEq; adv = 2u64 }
+                else { kind = TokKind.Slash }
+            } else if b == 38u8 {
+                if next == 38u8 { kind = TokKind.AmpAmp; adv = 2u64 }
+                else { kind = TokKind.Amp }
+            } else if b == 124u8 {
+                if next == 124u8 { kind = TokKind.PipePipe; adv = 2u64 }
+                else { kind = TokKind.Pipe }
+            }
+            pos = pos + adv
+            toks.push(Token { kind, start: start.to_u32(), len: adv.to_u32(), line })
+        }
+    }
+
+    toks.push(Token { kind: TokKind.Eof, start: n.to_u32(), len: 0u32, line })
+    toks
+}
+
+/// Checks whether a name follows the React hook convention (`use` + uppercase).
+pub fn is_hook_name(name: view str) -> bool {
+    let b: [u8] = name
+    if b.len() < 4u64 { return false }
+    b[0] == 117u8 && b[1] == 115u8 && b[2] == 101u8 && b[3] >= 65u8 && b[3] <= 90u8
+}
+
+/// Checks whether a name starts with an uppercase ASCII letter (component heuristic).
+pub fn is_component_name(name: view str) -> bool {
+    let b: [u8] = name
+    if b.len() == 0u64 { return false }
+    b[0] >= 65u8 && b[0] <= 90u8
+}
+
+/// Checks whether a JSX tag is a custom component (starts uppercase or contains `.`).
+pub fn is_jsx_component_tag(tag: view str) -> bool {
+    let b: [u8] = tag
+    if b.len() == 0u64 { return false }
+    if b[0] >= 65u8 && b[0] <= 90u8 { return true }
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == 46u8 { return true }
+        i = i + 1u64
+    }
+    false
+}

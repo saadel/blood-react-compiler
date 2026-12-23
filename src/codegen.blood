@@ -1,0 +1,1309 @@
+namespace brc
+
+// ============================================================
+// JSON dump types (@derive(std.Json))
+// ============================================================
+
+@derive(std.Json)
+pub struct HirInstrDump {
+    id: u32,
+    kind: str,
+    lvalue: str,
+    reactive: bool,
+    allocates: bool,
+    scope_id: i64,
+    text: str,
+}
+
+@derive(std.Json)
+pub struct HirBlockDump {
+    id: u32,
+    idom: i64,
+    preds: Vec<u32>,
+    phis: Vec<str>,
+    instrs: Vec<HirInstrDump>,
+    term: str,
+}
+
+@derive(std.Json)
+pub struct HirFnDump {
+    name: str,
+    is_component: bool,
+    is_hook: bool,
+    hook_violation: bool,
+    cache_size: u32,
+    blocks: Vec<HirBlockDump>,
+}
+
+@derive(std.Json)
+pub struct ScopeDump {
+    id: u32,
+    block_id: u32,
+    start_idx: u32,
+    end_idx: u32,
+    deps: Vec<str>,
+    decls: Vec<str>,
+    dep_slot_base: u32,
+    decl_slot_base: u32,
+}
+
+@derive(std.Json)
+pub struct FnScopesDump {
+    name: str,
+    hook_violation: bool,
+    violation_reason: str,
+    cache_size: u32,
+    scopes: Vec<ScopeDump>,
+}
+
+pub struct CompiledFn {
+    name: str,
+    is_component: bool,
+    is_hook: bool,
+    hook_violation: bool,
+    cache_size: u32,
+    scope_count: u32,
+    hir: HirFn,
+}
+
+pub struct CompileOutput {
+    code: str,
+    hir_json: str,
+    scopes_json: str,
+    cache_slots_total: u32,
+    scope_count_total: u32,
+    bailout_count: u32,
+    fn_count: u32,
+}
+
+pub fn violation_reason(code: u8) -> str {
+    match code {
+        1u8 => "hook called conditionally inside if/ternary",
+        2u8 => "hook called inside a loop",
+        3u8 => "hook called inside a nested function",
+        4u8 => "hook called inside a logical expression",
+        _ => "",
+    }
+}
+
+fn place_label(src: view str, hir: HirFn, pid: u32) -> str {
+    if pid == NONE_U32 || pid.to_u64() >= hir.places.len() { return "none" }
+    let pl = hir.places[pid.to_u64()]
+    if pl.name_start != NONE_U32 && pl.name_end != NONE_U32 {
+        let nm: view str = span_text(src, pl.name_start, pl.name_end)
+        if nm.len() > 0u64 {
+            return nm.to_owned()
+        }
+    }
+    if pl.ident_id.to_u64() < hir.ident_names.len() {
+        let b = std.bytes.Bytes.new()
+        b.push_str(hir.ident_names[pl.ident_id.to_u64()])
+        if pl.version > 1u32 {
+            b.push_byte(95u8)
+            b.push_u64(pl.version.to_u64())
+        }
+        return b.to_str() ?? "v"
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(116u8) // 't'
+    b.push_u64(pid.to_u64())
+    b.to_str() ?? "t"
+}
+
+fn instr_kind_name(k: InstrKind) -> str {
+    match k {
+        InstrKind.LoadParam => "LoadParam",
+        InstrKind.LoadConst => "LoadConst",
+        InstrKind.LoadGlobal => "LoadGlobal",
+        InstrKind.LoadLocal => "LoadLocal",
+        InstrKind.StoreLocal => "StoreLocal",
+        InstrKind.DestructureProp => "DestructureProp",
+        InstrKind.PropertyLoad => "PropertyLoad",
+        InstrKind.ComputedLoad => "ComputedLoad",
+        InstrKind.BinaryOp => "BinaryOp",
+        InstrKind.UnaryOp => "UnaryOp",
+        InstrKind.PostfixOp => "PostfixOp",
+        InstrKind.CallExpr => "CallExpr",
+        InstrKind.NewExpr => "NewExpr",
+        InstrKind.ObjectExpr => "ObjectExpr",
+        InstrKind.ArrayExpr => "ArrayExpr",
+        InstrKind.SpreadExpr => "SpreadExpr",
+        InstrKind.ArrowFn => "ArrowFn",
+        InstrKind.JsxElement => "JsxElement",
+        InstrKind.JsxFragment => "JsxFragment",
+        InstrKind.JsxText => "JsxText",
+        InstrKind.Ternary => "Ternary",
+        InstrKind.AssignProp => "AssignProp",
+    }
+}
+
+pub fn dump_hir_json(src: str, compiled: Vec<CompiledFn>) -> str {
+    let fns_dump = Vec.new<HirFnDump>()
+    for cf in compiled {
+        let hir = cf.hir
+        let blocks = Vec.new<HirBlockDump>()
+        for blk in hir.blocks {
+            let phis = Vec.new<str>()
+            for ph in blk.phis {
+                let b = std.bytes.Bytes.new()
+                b.push_str(place_label(src, hir, ph.place))
+                b.push_str(" = phi(")
+                let si: u64 = 0u64
+                for s in ph.sources {
+                    if si > 0u64 { b.push_str(", ") }
+                    b.push_str("bb")
+                    b.push_u64(s.block_id.to_u64())
+                    b.push_byte(58u8)
+                    b.push_str(place_label(src, hir, s.place_id))
+                    si = si + 1u64
+                }
+                b.push_byte(41u8)
+                phis.push(b.to_str() ?? "phi")
+            }
+            let instrs = Vec.new<HirInstrDump>()
+            for iid in blk.instrs {
+                let ins = hir.instrs[iid.to_u64()]
+                let sc: i64 = if ins.scope_id == NONE_U32 { -1i64 } else { ins.scope_id.to_i64() }
+                let preview = if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 && ins.kind != InstrKind.CallExpr {
+                    span_text(src, ins.span_start, ins.span_end).to_owned()
+                } else {
+                    ""
+                }
+                instrs.push(HirInstrDump {
+                    id: ins.id,
+                    kind: instr_kind_name(ins.kind),
+                    lvalue: place_label(src, hir, ins.lvalue),
+                    reactive: ins.reactive,
+                    allocates: ins.allocates,
+                    scope_id: sc,
+                    text: move preview,
+                })
+            }
+            let tb = std.bytes.Bytes.new()
+            match blk.term.kind {
+                TermKind.Goto => {
+                    tb.push_str("goto bb")
+                    tb.push_u64(blk.term.target.to_u64())
+                }
+                TermKind.Branch => {
+                    tb.push_str("branch ")
+                    tb.push_str(place_label(src, hir, blk.term.value))
+                    tb.push_str(" ? bb")
+                    tb.push_u64(blk.term.target.to_u64())
+                    tb.push_str(" : bb")
+                    tb.push_u64(blk.term.alternate.to_u64())
+                }
+                TermKind.Return => {
+                    tb.push_str("return ")
+                    if blk.term.value != NONE_U32 {
+                        tb.push_str(place_label(src, hir, blk.term.value))
+                    }
+                }
+                TermKind.Unreachable => tb.push_str("unreachable"),
+            }
+            let idom_v: i64 = if blk.idom == NONE_U32 { -1i64 } else { blk.idom.to_i64() }
+            blocks.push(HirBlockDump {
+                id: blk.id,
+                idom: idom_v,
+                preds: blk.preds.clone(),
+                phis: move phis,
+                instrs: move instrs,
+                term: tb.to_str() ?? "",
+            })
+        }
+        fns_dump.push(HirFnDump {
+            name: cf.name.clone(),
+            is_component: cf.is_component,
+            is_hook: cf.is_hook,
+            hook_violation: cf.hook_violation,
+            cache_size: cf.cache_size,
+            blocks: move blocks,
+        })
+    }
+    std.json.encode(fns_dump)
+}
+
+pub fn dump_scopes_json(src: str, compiled: Vec<CompiledFn>) -> str {
+    let out = Vec.new<FnScopesDump>()
+    for cf in compiled {
+        let hir = cf.hir
+        let scs = Vec.new<ScopeDump>()
+        for sc in hir.scopes {
+            let deps = Vec.new<str>()
+            let i: u32 = 0u32
+            while i < sc.deps_len {
+                let dp = hir.scope_deps[(sc.deps_start + i).to_u64()]
+                deps.push(place_label(src, hir, dp))
+                i = i + 1u32
+            }
+            let decls = Vec.new<str>()
+            let j: u32 = 0u32
+            while j < sc.decls_len {
+                let op = hir.scope_decls[(sc.decls_start + j).to_u64()]
+                decls.push(place_label(src, hir, op))
+                j = j + 1u32
+            }
+            scs.push(ScopeDump {
+                id: sc.id,
+                block_id: sc.block_id,
+                start_idx: sc.start_idx,
+                end_idx: sc.end_idx,
+                deps: move deps,
+                decls: move decls,
+                dep_slot_base: sc.dep_slot_base,
+                decl_slot_base: sc.decl_slot_base,
+            })
+        }
+        out.push(FnScopesDump {
+            name: cf.name.clone(),
+            hook_violation: cf.hook_violation,
+            violation_reason: violation_reason(hir.violation_code),
+            cache_size: cf.cache_size,
+            scopes: move scs,
+        })
+    }
+    std.json.encode(out)
+}
+
+// ============================================================
+// JS / JSX Emitter with TS stripping
+// ============================================================
+
+fn emit_indent(mut out: std.bytes.Bytes, depth: u32) {
+    let i: u32 = 0u32
+    while i < depth {
+        out.push_str("  ")
+        i = i + 1u32
+    }
+}
+
+/// Strips TypeScript annotations from a raw source slice (used for bailouts,
+/// non-component helpers, and inline arrow bodies).
+fn emit_ts_stripped_slice(src: str, start: u32, end: u32, mut out: std.bytes.Bytes) {
+    if start == NONE_U32 || end == NONE_U32 || end <= start { return }
+    let sub: view str = span_text(src, start, end)
+    let sub_owned = sub.to_owned()
+    let toks = lex_all(sub_owned)
+    let b: [u8] = sub_owned
+    let ti: u64 = 0u64
+    let n = toks.len()
+    let last_end: u64 = 0u64
+
+    while ti < n && toks[ti].kind != TokKind.Eof {
+        let tok = toks[ti]
+        let ts = tok.start.to_u64()
+        let te = ts + tok.len.to_u64()
+
+        // Strip `as Type`
+        if tok.kind == TokKind.KwAs {
+            if ts > last_end { out.push_bytes(b[last_end..ts]) }
+            ti = ti + 1u64
+            let pd: u32 = 0u32
+            let bd: u32 = 0u32
+            let br: u32 = 0u32
+            let ad: u32 = 0u32
+            while ti < n && toks[ti].kind != TokKind.Eof {
+                let k = toks[ti].kind
+                if pd == 0u32 && bd == 0u32 && br == 0u32 && ad == 0u32 {
+                    if k == TokKind.Comma || k == TokKind.Semi || k == TokKind.RParen
+                        || k == TokKind.RBrace || k == TokKind.RBracket || k == TokKind.Eq
+                        || k == TokKind.Colon || k == TokKind.Question {
+                        break
+                    }
+                }
+                if k == TokKind.LParen { pd = pd + 1u32 }
+                else if k == TokKind.RParen { if pd > 0u32 { pd = pd - 1u32 } }
+                else if k == TokKind.LBrace { bd = bd + 1u32 }
+                else if k == TokKind.RBrace { if bd > 0u32 { bd = bd - 1u32 } }
+                else if k == TokKind.LBracket { br = br + 1u32 }
+                else if k == TokKind.RBracket { if br > 0u32 { br = br - 1u32 } }
+                else if k == TokKind.Lt { ad = ad + 1u32 }
+                else if k == TokKind.Gt { if ad > 0u32 { ad = ad - 1u32 } }
+                ti = ti + 1u64
+            }
+            if ti < n { last_end = toks[ti].start.to_u64() } else { last_end = b.len() }
+            continue
+        }
+
+        // Strip TS generic args on call like `useState<number>(0)`
+        if tok.kind == TokKind.Lt && ti > 0u64 && toks[ti - 1u64].kind == TokKind.Ident {
+            let j = ti + 1u64
+            let d: u32 = 1u32
+            let ok = true
+            while j < n && d > 0u32 {
+                let jk = toks[j].kind
+                if jk == TokKind.Lt { d = d + 1u32 }
+                else if jk == TokKind.Gt { d = d - 1u32 }
+                else if jk == TokKind.Semi || jk == TokKind.LBrace || jk == TokKind.RBrace { ok = false; break }
+                j = j + 1u64
+            }
+            if ok && d == 0u32 && j < n && toks[j].kind == TokKind.LParen {
+                if ts > last_end { out.push_bytes(b[last_end..ts]) }
+                ti = j
+                last_end = toks[ti].start.to_u64()
+                continue
+            }
+        }
+
+        // Strip TS parameter type annotation `: Type` inside parameter list / top-level typed fn
+        if tok.kind == TokKind.Colon && ti > 0u64 {
+            let prev = toks[ti - 1u64].kind
+            if prev == TokKind.RParen && ti + 1u64 < n {
+                // Return type annotation before `=>` or `{`
+                if ts > last_end { out.push_bytes(b[last_end..ts]) }
+                ti = ti + 1u64
+                let pd: u32 = 0u32
+                let bd: u32 = 0u32
+                let br: u32 = 0u32
+                let ad: u32 = 0u32
+                while ti < n && toks[ti].kind != TokKind.Eof {
+                    let k = toks[ti].kind
+                    if pd == 0u32 && bd == 0u32 && br == 0u32 && ad == 0u32 {
+                        if k == TokKind.LBrace || k == TokKind.Arrow || k == TokKind.Semi || k == TokKind.Comma {
+                            break
+                        }
+                    }
+                    if k == TokKind.LParen { pd = pd + 1u32 }
+                    else if k == TokKind.RParen { if pd > 0u32 { pd = pd - 1u32 } }
+                    else if k == TokKind.LBrace { bd = bd + 1u32 }
+                    else if k == TokKind.RBrace { if bd > 0u32 { bd = bd - 1u32 } }
+                    else if k == TokKind.LBracket { br = br + 1u32 }
+                    else if k == TokKind.RBracket { if br > 0u32 { br = br - 1u32 } }
+                    else if k == TokKind.Lt { ad = ad + 1u32 }
+                    else if k == TokKind.Gt { if ad > 0u32 { ad = ad - 1u32 } }
+                    ti = ti + 1u64
+                }
+                if ti < n { last_end = toks[ti].start.to_u64() } else { last_end = b.len() }
+                out.push_byte(32u8)
+                continue
+            }
+            if prev == TokKind.Ident && ti + 1u64 < n {
+                // Strip `: Type` if it follows a param inside `function foo(a: number, b: string)`
+                let in_fn_params = false
+                let back = ti
+                while back > 0u64 {
+                    back = back - 1u64
+                    let bk = toks[back].kind
+                    if bk == TokKind.LParen {
+                        if back > 0u64 && (toks[back - 1u64].kind == TokKind.Ident || toks[back - 1u64].kind == TokKind.KwFunction) {
+                            // Check for `function` keyword before ident
+                            if (back >= 2u64 && toks[back - 2u64].kind == TokKind.KwFunction) || toks[back - 1u64].kind == TokKind.KwFunction {
+                                in_fn_params = true
+                            }
+                        }
+                        break
+                    }
+                    if bk == TokKind.LBrace || bk == TokKind.RBrace || bk == TokKind.Semi {
+                        break
+                    }
+                }
+                if in_fn_params {
+                    if ts > last_end { out.push_bytes(b[last_end..ts]) }
+                    ti = ti + 1u64
+                    let pd: u32 = 0u32
+                    let bd: u32 = 0u32
+                    let br: u32 = 0u32
+                    let ad: u32 = 0u32
+                    while ti < n && toks[ti].kind != TokKind.Eof {
+                        let k = toks[ti].kind
+                        if pd == 0u32 && bd == 0u32 && br == 0u32 && ad == 0u32 {
+                            if k == TokKind.Comma || k == TokKind.RParen || k == TokKind.Eq {
+                                break
+                            }
+                        }
+                        if k == TokKind.LParen { pd = pd + 1u32 }
+                        else if k == TokKind.RParen { if pd > 0u32 { pd = pd - 1u32 } }
+                        else if k == TokKind.LBrace { bd = bd + 1u32 }
+                        else if k == TokKind.RBrace { if bd > 0u32 { bd = bd - 1u32 } }
+                        else if k == TokKind.LBracket { br = br + 1u32 }
+                        else if k == TokKind.RBracket { if br > 0u32 { br = br - 1u32 } }
+                        else if k == TokKind.Lt { ad = ad + 1u32 }
+                        else if k == TokKind.Gt { if ad > 0u32 { ad = ad - 1u32 } }
+                        ti = ti + 1u64
+                    }
+                    if ti < n { last_end = toks[ti].start.to_u64() } else { last_end = b.len() }
+                    continue
+                }
+            }
+        }
+
+        if te > last_end {
+            out.push_bytes(b[last_end..te])
+            last_end = te
+        }
+        ti = ti + 1u64
+    }
+    if b.len() > last_end {
+        out.push_bytes(b[last_end..b.len()])
+    }
+}
+
+struct Emitter {
+    src: view str,
+    hir: view HirFn,
+    // Places that have been materialized as JS variables (params, locals, scope decls)
+    materialized: Set<u32>,
+    // Custom variable names for materialized temps (e.g. `t0`, `t1`)
+    temp_names: Map<u32, str>,
+    next_temp: u32,
+}
+
+fn em_place_name(mut em: Emitter, pid: u32) -> str {
+    if pid == NONE_U32 || pid.to_u64() >= em.hir.places.len() { return "undefined" }
+    match em.temp_names.get_view(pid) {
+        .Some(nm) => nm.to_owned(),
+        .None => {
+            let pl = em.hir.places[pid.to_u64()]
+            if pl.name_start != NONE_U32 && pl.name_end != NONE_U32 {
+                let s: view str = span_text(em.src, pl.name_start, pl.name_end)
+                if s.len() > 0u64 {
+                    return s.to_owned()
+                }
+            }
+            let b = std.bytes.Bytes.new()
+            b.push_byte(116u8)
+            b.push_u64(em.next_temp.to_u64())
+            em.next_temp = em.next_temp + 1u32
+            let name = b.to_str() ?? "t0"
+            em.temp_names.insert(pid, name.clone())
+            name
+        }
+    }
+}
+
+fn em_emit_place(mut em: Emitter, pid: u32, mut out: std.bytes.Bytes, depth: u32) {
+    if pid == NONE_U32 || pid.to_u64() >= em.hir.places.len() {
+        out.push_str("undefined")
+        return
+    }
+    let pl = em.hir.places[pid.to_u64()]
+    if pl.kind == PlaceKind.Global {
+        out.push_str(span_text(em.src, pl.name_start, pl.name_end))
+        return
+    }
+    if pl.kind == PlaceKind.Param || em.materialized.contains(pid) {
+        out.push_str(em_place_name(mut em, pid))
+        return
+    }
+    if pl.def_instr != NONE_U32 && pl.def_instr.to_u64() < em.hir.instrs.len() {
+        em_emit_instr_expr(mut em, pl.def_instr, mut out, depth)
+        return
+    }
+    out.push_str(em_place_name(mut em, pid))
+}
+
+fn em_emit_instr_expr(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes, depth: u32) {
+    let ins = em.hir.instrs[iid.to_u64()]
+    match ins.kind {
+        InstrKind.LoadConst => {
+            if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 {
+                out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+            } else if (ins.flags & HF_BOOL_TRUE) != 0u32 {
+                out.push_str("true")
+            } else {
+                out.push_str("undefined")
+            }
+        }
+        InstrKind.LoadGlobal => {
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+        }
+        InstrKind.LoadLocal => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+        }
+        InstrKind.LoadParam => {
+            out.push_str(em_place_name(mut em, ins.lvalue))
+        }
+        InstrKind.PropertyLoad => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            if (ins.flags & HF_OPTIONAL) != 0u32 { out.push_str("?.") }
+            else { out.push_byte(46u8) }
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+        }
+        InstrKind.ComputedLoad => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            if (ins.flags & HF_OPTIONAL) != 0u32 { out.push_str("?.") }
+            out.push_byte(91u8)
+            em_emit_place(mut em, ins.op2, mut out, depth)
+            out.push_byte(93u8)
+        }
+        InstrKind.BinaryOp => {
+            let l_is_bin = false
+            if ins.op1 != NONE_U32 && !em.materialized.contains(ins.op1) {
+                let ldi = em.hir.places[ins.op1.to_u64()].def_instr
+                if ldi != NONE_U32 && em.hir.instrs[ldi.to_u64()].kind == InstrKind.BinaryOp { l_is_bin = true }
+            }
+            let r_is_bin = false
+            if ins.op2 != NONE_U32 && !em.materialized.contains(ins.op2) {
+                let rdi = em.hir.places[ins.op2.to_u64()].def_instr
+                if rdi != NONE_U32 && em.hir.instrs[rdi.to_u64()].kind == InstrKind.BinaryOp { r_is_bin = true }
+            }
+            if l_is_bin { out.push_byte(40u8) }
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            if l_is_bin { out.push_byte(41u8) }
+            out.push_byte(32u8)
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+            out.push_byte(32u8)
+            if r_is_bin { out.push_byte(40u8) }
+            em_emit_place(mut em, ins.op2, mut out, depth)
+            if r_is_bin { out.push_byte(41u8) }
+        }
+        InstrKind.UnaryOp => {
+            let op: view str = span_text(em.src, ins.span_start, ins.span_end)
+            out.push_str(op)
+            if op == "typeof" || op == "void" || op == "await" { out.push_byte(32u8) }
+            em_emit_place(mut em, ins.op1, mut out, depth)
+        }
+        InstrKind.PostfixOp => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+        }
+        InstrKind.SpreadExpr => {
+            out.push_str("...")
+            em_emit_place(mut em, ins.op1, mut out, depth)
+        }
+        InstrKind.NewExpr => {
+            out.push_str("new ")
+            em_emit_place(mut em, ins.op1, mut out, depth)
+        }
+        InstrKind.Ternary => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            out.push_str(" ? ")
+            em_emit_place(mut em, ins.op2, mut out, depth)
+            out.push_str(" : ")
+            em_emit_place(mut em, ins.op3, mut out, depth)
+        }
+        InstrKind.AssignProp => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            out.push_byte(32u8)
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+            out.push_byte(32u8)
+            em_emit_place(mut em, ins.op2, mut out, depth)
+        }
+        InstrKind.CallExpr => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            if (ins.flags & HF_OPTIONAL) != 0u32 { out.push_str("?.") }
+            out.push_byte(40u8)
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                if i > 0u32 { out.push_str(", ") }
+                em_emit_place(mut em, em.hir.arg_places[(ins.list_start + i).to_u64()], mut out, depth)
+                i = i + 1u32
+            }
+            out.push_byte(41u8)
+        }
+        InstrKind.ObjectExpr => {
+            out.push_str("{ ")
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                if i > 0u32 { out.push_str(", ") }
+                let it = em.hir.obj_items[(ins.list_start + i).to_u64()]
+                if it.spread {
+                    out.push_str("...")
+                    em_emit_place(mut em, it.value_place, mut out, depth)
+                } else if it.shorthand {
+                    out.push_str(span_text(em.src, it.key_start, it.key_end))
+                } else if it.computed {
+                    out.push_byte(91u8)
+                    out.push_str(span_text(em.src, it.key_start, it.key_end))
+                    out.push_str("]: ")
+                    em_emit_place(mut em, it.value_place, mut out, depth)
+                } else {
+                    out.push_str(span_text(em.src, it.key_start, it.key_end))
+                    out.push_str(": ")
+                    em_emit_place(mut em, it.value_place, mut out, depth)
+                }
+                i = i + 1u32
+            }
+            out.push_str(" }")
+        }
+        InstrKind.ArrayExpr => {
+            out.push_byte(91u8)
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                if i > 0u32 { out.push_str(", ") }
+                em_emit_place(mut em, em.hir.arg_places[(ins.list_start + i).to_u64()], mut out, depth)
+                i = i + 1u32
+            }
+            out.push_byte(93u8)
+        }
+        InstrKind.ArrowFn => {
+            emit_ts_stripped_slice(em.src, ins.span_start, ins.span_end, mut out)
+        }
+        InstrKind.JsxText => {
+            out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+        }
+        InstrKind.JsxFragment => {
+            out.push_str("<>")
+            let j: u32 = 0u32
+            while j < ins.list2_len {
+                let kp = em.hir.jsx_children[(ins.list2_start + j).to_u64()]
+                em_emit_jsx_child(mut em, kp, mut out, depth)
+                j = j + 1u32
+            }
+            out.push_str("</>")
+        }
+        InstrKind.JsxElement => {
+            let tag_s = ins.span_start
+            let tag_e = ins.span_end
+            out.push_byte(60u8)
+            out.push_str(span_text(em.src, tag_s, tag_e))
+            let i: u32 = 0u32
+            while i < ins.list_len {
+                let aidx = (ins.list_start + i).to_u64()
+                let is_sp = em.hir.jsx_attrs[aidx].is_spread
+                let ns = em.hir.jsx_attrs[aidx].name_start
+                let ne = em.hir.jsx_attrs[aidx].name_end
+                let vp = em.hir.jsx_attrs[aidx].value_place
+                out.push_byte(32u8)
+                if is_sp {
+                    out.push_str("{...")
+                    em_emit_place(mut em, vp, mut out, depth)
+                    out.push_byte(125u8)
+                } else {
+                    out.push_str(span_text(em.src, ns, ne))
+                    if vp != NONE_U32 {
+                        out.push_byte(61u8)
+                        // Emit string literals bare, everything else wrapped in {...}
+                        let vpl = em.hir.places[vp.to_u64()]
+                        let is_str = false
+                        if !em.materialized.contains(vp) && vpl.def_instr != NONE_U32 {
+                            let vi = em.hir.instrs[vpl.def_instr.to_u64()]
+                            if vi.kind == InstrKind.LoadConst && vi.span_start != NONE_U32 {
+                                let vs: view str = span_text(em.src, vi.span_start, vi.span_end)
+                                let vb: [u8] = vs
+                                if vb.len() >= 2u64 && (vb[0] == 34u8 || vb[0] == 39u8) {
+                                    is_str = true
+                                }
+                            }
+                        }
+                        if is_str {
+                            em_emit_place(mut em, vp, mut out, depth)
+                        } else {
+                            out.push_byte(123u8)
+                            em_emit_place(mut em, vp, mut out, depth)
+                            out.push_byte(125u8)
+                        }
+                    }
+                }
+                i = i + 1u32
+            }
+            if ins.list2_len == 0u32 {
+                out.push_str(" />")
+            } else {
+                out.push_byte(62u8)
+                let j: u32 = 0u32
+                while j < ins.list2_len {
+                    let kp = em.hir.jsx_children[(ins.list2_start + j).to_u64()]
+                    em_emit_jsx_child(mut em, kp, mut out, depth)
+                    j = j + 1u32
+                }
+                out.push_str("</")
+                out.push_str(span_text(em.src, tag_s, tag_e))
+                out.push_byte(62u8)
+            }
+        }
+        InstrKind.StoreLocal => em_emit_place(mut em, ins.op2, mut out, depth),
+        InstrKind.DestructureProp => {
+            em_emit_place(mut em, ins.op1, mut out, depth)
+            if (ins.flags & HF_SHORTHAND) != 0u32 {
+                out.push_byte(91u8)
+                out.push_u64(ins.op3.to_u64())
+                out.push_byte(93u8)
+            } else {
+                out.push_byte(46u8)
+                out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+            }
+        }
+    }
+}
+
+fn em_emit_jsx_child(mut em: Emitter, kp: u32, mut out: std.bytes.Bytes, depth: u32) {
+    if kp == NONE_U32 || kp.to_u64() >= em.hir.places.len() { return }
+    let pl = em.hir.places[kp.to_u64()]
+    if !em.materialized.contains(kp) && pl.def_instr != NONE_U32 {
+        let ki = em.hir.instrs[pl.def_instr.to_u64()]
+        if ki.kind == InstrKind.JsxText {
+            out.push_str(span_text(em.src, ki.span_start, ki.span_end))
+            return
+        }
+        if ki.kind == InstrKind.JsxElement || ki.kind == InstrKind.JsxFragment {
+            em_emit_instr_expr(mut em, pl.def_instr, mut out, depth)
+            return
+        }
+    }
+    out.push_byte(123u8)
+    em_emit_place(mut em, kp, mut out, depth)
+    out.push_byte(125u8)
+}
+
+fn em_emit_destructure_stmt(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes, depth: u32) {
+    let ins = em.hir.instrs[iid.to_u64()]
+    let kw = if (ins.flags & HF_CONST) != 0u32 { "const " } else { "let " }
+    let nm = em_place_name(mut em, ins.lvalue)
+    emit_indent(mut out, depth)
+    out.push_str(kw)
+    out.push_str(nm)
+    out.push_str(" = ")
+    if (ins.flags & HF_SHORTHAND) != 0u32 {
+        em_emit_place(mut em, ins.op1, mut out, depth)
+        out.push_byte(91u8)
+        out.push_u64(ins.op3.to_u64())
+        out.push_byte(93u8)
+    } else {
+        em_emit_place(mut em, ins.op1, mut out, depth)
+        out.push_byte(46u8)
+        out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+    }
+    if ins.op2 != NONE_U32 {
+        out.push_str(" ?? ")
+        em_emit_place(mut em, ins.op2, mut out, depth)
+    }
+    out.push_str(";\n")
+    let _ = em.materialized.insert(ins.lvalue)
+}
+
+fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut out: std.bytes.Bytes, depth: u32) {
+    let ins = em.hir.instrs[iid.to_u64()]
+    match ins.kind {
+        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.DestructureProp => {
+            // Parameter destructuring is already in the JS function signature.
+            if ins.op1 != NONE_U32 && em.hir.places[ins.op1.to_u64()].kind == PlaceKind.Param {
+                return
+            }
+            em_emit_destructure_stmt(mut em, iid, mut out, depth)
+        }
+        InstrKind.StoreLocal => {
+            let nm = em_place_name(mut em, ins.lvalue)
+            emit_indent(mut out, depth)
+            if (ins.flags & HF_REASSIGN) != 0u32 {
+                out.push_str(nm)
+                out.push_byte(32u8)
+                if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 {
+                    out.push_str(span_text(em.src, ins.span_start, ins.span_end))
+                } else {
+                    out.push_byte(61u8)
+                }
+                out.push_byte(32u8)
+            } else {
+                let kw = if (ins.flags & HF_CONST) != 0u32 { "const " } else { "let " }
+                out.push_str(kw)
+                out.push_str(nm)
+                out.push_str(" = ")
+            }
+            em_emit_place(mut em, ins.op2, mut out, depth)
+            out.push_str(";\n")
+            let _ = em.materialized.insert(ins.lvalue)
+        }
+        InstrKind.CallExpr => {
+            // Hooks (like useEffect) and side-effect calls must always be emitted.
+            if is_hook_instr(ins) || force_emit {
+                let used = em_is_place_used_later(em.hir, ins.lvalue)
+                emit_indent(mut out, depth)
+                if used {
+                    out.push_str("const ")
+                    out.push_str(em_place_name(mut em, ins.lvalue))
+                    out.push_str(" = ")
+                    let _ = em.materialized.insert(ins.lvalue)
+                }
+                em_emit_instr_expr(mut em, iid, mut out, depth)
+                out.push_str(";\n")
+            }
+        }
+        InstrKind.AssignProp => {
+            emit_indent(mut out, depth)
+            em_emit_instr_expr(mut em, iid, mut out, depth)
+            out.push_str(";\n")
+        }
+        _ => {
+            if force_emit {
+                let nm = em_place_name(mut em, ins.lvalue)
+                emit_indent(mut out, depth)
+                out.push_str(nm)
+                out.push_str(" = ")
+                em_emit_instr_expr(mut em, iid, mut out, depth)
+                out.push_str(";\n")
+                let _ = em.materialized.insert(ins.lvalue)
+            }
+        }
+    }
+}
+
+fn em_is_place_used_later(hir: HirFn, pid: u32) -> bool {
+    if pid == NONE_U32 { return false }
+    let reads = Vec.new<u32>()
+    for blk in hir.blocks {
+        if blk.term.value == pid { return true }
+        for iid in blk.instrs {
+            reads.clear()
+            instr_read_places(hir, hir.instrs[iid.to_u64()], mut reads)
+            if reads.contains(pid) { return true }
+        }
+    }
+    false
+}
+
+fn em_find_scope_at(hir: HirFn, bid: u32, idx: u32) -> Option<ReactiveScope> {
+    for sc in hir.scopes {
+        if sc.block_id == bid && sc.start_idx == idx {
+            return .Some(sc)
+        }
+    }
+    .None
+}
+
+fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, depth: u32) {
+    // Declare output variables
+    let oi: u32 = 0u32
+    while oi < sc.decls_len {
+        let op = em.hir.scope_decls[(sc.decls_start + oi).to_u64()]
+        emit_indent(mut out, depth)
+        out.push_str("let ")
+        out.push_str(em_place_name(mut em, op))
+        out.push_str(";\n")
+        oi = oi + 1u32
+    }
+
+    // Emit cache guard `if (...)`
+    emit_indent(mut out, depth)
+    out.push_str("if (")
+    if sc.deps_len == 0u32 {
+        out.push_str("$[")
+        out.push_u64(sc.decl_slot_base.to_u64())
+        out.push_str("] === Symbol.for(\"react.memo_cache_sentinel\")")
+    } else {
+        let di: u32 = 0u32
+        while di < sc.deps_len {
+            if di > 0u32 { out.push_str(" || ") }
+            let dp = em.hir.scope_deps[(sc.deps_start + di).to_u64()]
+            out.push_str("$[")
+            out.push_u64((sc.dep_slot_base + di).to_u64())
+            out.push_str("] !== ")
+            out.push_str(em_place_name(mut em, dp))
+            di = di + 1u32
+        }
+    }
+    out.push_str(") {\n")
+
+    // Body of cache miss branch: emit decl instructions and any named locals inside scope
+    let blk_instrs = em.hir.blocks[sc.block_id.to_u64()].instrs.clone()
+    let idx = sc.start_idx
+    while idx <= sc.end_idx {
+        let iid = blk_instrs[idx.to_u64()]
+        let ins = em.hir.instrs[iid.to_u64()]
+        let is_decl = false
+        let k: u32 = 0u32
+        while k < sc.decls_len {
+            if em.hir.scope_decls[(sc.decls_start + k).to_u64()] == ins.lvalue {
+                is_decl = true
+                break
+            }
+            k = k + 1u32
+        }
+        if is_decl {
+            // Assign directly into pre-declared variable (avoid shadowing with `const`)
+            let nm = em_place_name(mut em, ins.lvalue)
+            emit_indent(mut out, depth + 1u32)
+            out.push_str(nm)
+            out.push_str(" = ")
+            if ins.kind == InstrKind.StoreLocal {
+                em_emit_place(mut em, ins.op2, mut out, depth + 1u32)
+            } else {
+                em_emit_instr_expr(mut em, iid, mut out, depth + 1u32)
+            }
+            out.push_str(";\n")
+            em.materialized.insert(ins.lvalue)
+        } else if ins.kind == InstrKind.StoreLocal || ins.kind == InstrKind.DestructureProp {
+            em_emit_single_instr_stmt(mut em, iid, true, mut out, depth + 1u32)
+        }
+        idx = idx + 1u32
+    }
+
+    // Store deps & decls into cache slots
+    let di: u32 = 0u32
+    while di < sc.deps_len {
+        let dp = em.hir.scope_deps[(sc.deps_start + di).to_u64()]
+        emit_indent(mut out, depth + 1u32)
+        out.push_str("$[")
+        out.push_u64((sc.dep_slot_base + di).to_u64())
+        out.push_str("] = ")
+        out.push_str(em_place_name(mut em, dp))
+        out.push_str(";\n")
+        di = di + 1u32
+    }
+    let dj: u32 = 0u32
+    while dj < sc.decls_len {
+        let op = em.hir.scope_decls[(sc.decls_start + dj).to_u64()]
+        emit_indent(mut out, depth + 1u32)
+        out.push_str("$[")
+        out.push_u64((sc.decl_slot_base + dj).to_u64())
+        out.push_str("] = ")
+        out.push_str(em_place_name(mut em, op))
+        out.push_str(";\n")
+        dj = dj + 1u32
+    }
+
+    emit_indent(mut out, depth)
+    out.push_str("} else {\n")
+    let rk: u32 = 0u32
+    while rk < sc.decls_len {
+        let op = em.hir.scope_decls[(sc.decls_start + rk).to_u64()]
+        emit_indent(mut out, depth + 1u32)
+        out.push_str(em_place_name(mut em, op))
+        out.push_str(" = $[")
+        out.push_u64((sc.decl_slot_base + rk).to_u64())
+        out.push_str("];\n")
+        em.materialized.insert(op)
+        rk = rk + 1u32
+    }
+    emit_indent(mut out, depth)
+    out.push_str("}\n")
+}
+
+fn em_emit_block_cfg(
+    mut em: Emitter,
+    bid: u32,
+    stop_at: u32,
+    mut visited: Vec<bool>,
+    mut out: std.bytes.Bytes,
+    depth: u32,
+) {
+    if bid == NONE_U32 || bid == stop_at || bid.to_u64() >= em.hir.blocks.len() { return }
+    if visited[bid.to_u64()] { return }
+    visited[bid.to_u64()] = true
+
+    let instrs = em.hir.blocks[bid.to_u64()].instrs.clone()
+    let idx: u32 = 0u32
+    while idx.to_u64() < instrs.len() {
+        match em_find_scope_at(em.hir, bid, idx) {
+            .Some(sc) => {
+                em_emit_scope(mut em, sc, mut out, depth)
+                idx = sc.end_idx + 1u32
+            }
+            .None => {
+                let iid = instrs[idx.to_u64()]
+                em_emit_single_instr_stmt(mut em, iid, false, mut out, depth)
+                idx = idx + 1u32
+            }
+        }
+    }
+
+    let term = em.hir.blocks[bid.to_u64()].term
+    match term.kind {
+        TermKind.Return => {
+            emit_indent(mut out, depth)
+            if term.value == NONE_U32 {
+                out.push_str("return;\n")
+            } else {
+                out.push_str("return ")
+                em_emit_place(mut em, term.value, mut out, depth)
+                out.push_str(";\n")
+            }
+        }
+        TermKind.Goto => {
+            if term.target != stop_at {
+                em_emit_block_cfg(mut em, term.target, stop_at, mut visited, mut out, depth)
+            }
+        }
+        TermKind.Branch => {
+            emit_indent(mut out, depth)
+            out.push_str("if (")
+            em_emit_place(mut em, term.value, mut out, depth)
+            out.push_str(") {\n")
+            em_emit_block_cfg(mut em, term.target, term.fallthrough, mut visited, mut out, depth + 1u32)
+            emit_indent(mut out, depth)
+            if term.alternate != NONE_U32 && term.alternate != term.fallthrough {
+                out.push_str("} else {\n")
+                em_emit_block_cfg(mut em, term.alternate, term.fallthrough, mut visited, mut out, depth + 1u32)
+                emit_indent(mut out, depth)
+                out.push_str("}\n")
+            } else {
+                out.push_str("}\n")
+            }
+            if term.fallthrough != NONE_U32 && term.fallthrough != stop_at {
+                em_emit_block_cfg(mut em, term.fallthrough, stop_at, mut visited, mut out, depth)
+            }
+        }
+        TermKind.Unreachable => {}
+    }
+}
+
+fn em_has_loop(hir: HirFn) -> bool {
+    let b: u64 = 0u64
+    while b < hir.blocks.len() {
+        let t = hir.blocks[b].term
+        if t.kind == TermKind.Goto && t.target != NONE_U32 && t.target.to_u64() <= b { return true }
+        if t.kind == TermKind.Branch {
+            if t.target != NONE_U32 && t.target.to_u64() <= b { return true }
+            if t.alternate != NONE_U32 && t.alternate.to_u64() <= b { return true }
+        }
+        b = b + 1u64
+    }
+    false
+}
+
+fn emit_fn_signature_params(src: str, ast: Ast, fi: FnInfo, mut out: std.bytes.Bytes) {
+    out.push_byte(40u8)
+    let i: u32 = 0u32
+    while i < fi.params_len {
+        if i > 0u32 { out.push_str(", ") }
+        let pr = ast.params[(fi.params_start + i).to_u64()]
+        if pr.kind == 0u8 {
+            out.push_str(span_text(src, pr.name_start, pr.name_end))
+            if pr.default_expr != NONE_U32 {
+                out.push_str(" = ")
+                let dn = ast.nodes[pr.default_expr.to_u64()]
+                emit_ts_stripped_slice(src, dn.start, dn.end, mut out)
+            }
+        } else if pr.kind == 3u8 {
+            out.push_str("...")
+            out.push_str(span_text(src, pr.name_start, pr.name_end))
+        } else if pr.kind == 1u8 {
+            out.push_str("{ ")
+            let j: u32 = 0u32
+            while j < pr.props_len {
+                if j > 0u32 { out.push_str(", ") }
+                let pp = ast.pat_props[(pr.props_start + j).to_u64()]
+                if pp.is_rest {
+                    out.push_str("...")
+                    out.push_str(span_text(src, pp.local_start, pp.local_end))
+                } else {
+                    let ks: view str = span_text(src, pp.key_start, pp.key_end)
+                    let ls: view str = span_text(src, pp.local_start, pp.local_end)
+                    out.push_str(ks)
+                    if ks != ls {
+                        out.push_str(": ")
+                        out.push_str(ls)
+                    }
+                    if pp.default_expr != NONE_U32 {
+                        out.push_str(" = ")
+                        let dn = ast.nodes[pp.default_expr.to_u64()]
+                        emit_ts_stripped_slice(src, dn.start, dn.end, mut out)
+                    }
+                }
+                j = j + 1u32
+            }
+            out.push_str(" }")
+        } else {
+            out.push_str("[")
+            let j: u32 = 0u32
+            while j < pr.props_len {
+                if j > 0u32 { out.push_str(", ") }
+                let pp = ast.pat_props[(pr.props_start + j).to_u64()]
+                out.push_str(span_text(src, pp.local_start, pp.local_end))
+                j = j + 1u32
+            }
+            out.push_str("]")
+        }
+        i = i + 1u32
+    }
+    out.push_byte(41u8)
+}
+
+fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.bytes.Bytes) {
+    if hir.hook_violation {
+        out.push_str("/* brc bailout: ")
+        out.push_str(violation_reason(hir.violation_code))
+        out.push_str(" */\n")
+        emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
+        out.push_byte(10u8)
+        return
+    }
+
+    // If not a component/hook or has zero reactive scopes or contains loops, emit clean TS-stripped source.
+    if (!hir.is_component && !hir.is_hook) || hir.cache_size == 0u32 || em_has_loop(hir) {
+        emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
+        out.push_byte(10u8)
+        return
+    }
+
+    if fi.is_export { out.push_str("export ") }
+    if fi.is_default { out.push_str("default ") }
+    if fi.is_arrow {
+        out.push_str("const ")
+        out.push_str(span_text(src, fi.name_start, fi.name_end))
+        out.push_str(" = ")
+        if fi.is_async { out.push_str("async ") }
+        emit_fn_signature_params(src, ast, fi, mut out)
+        out.push_str(" => {\n")
+    } else {
+        if fi.is_async { out.push_str("async ") }
+        out.push_str("function ")
+        out.push_str(span_text(src, fi.name_start, fi.name_end))
+        emit_fn_signature_params(src, ast, fi, mut out)
+        out.push_str(" {\n")
+    }
+
+    // Emit React Compiler runtime cache allocation
+    out.push_str("  const $ = _c(")
+    out.push_u64(hir.cache_size.to_u64())
+    out.push_str(");\n")
+
+    let em = Emitter {
+        src,
+        hir: hir,
+        materialized: Set.new<u32>(),
+        temp_names: Map.new<u32, str>(),
+        next_temp: 0u32,
+    }
+    // Mark all param places and destructured param names as already bound by JS signature
+    for p in em.hir.param_places {
+        em.materialized.insert(p)
+    }
+    for ins in em.hir.instrs {
+        if ins.kind == InstrKind.DestructureProp && ins.op1 != NONE_U32 {
+            if em.hir.places[ins.op1.to_u64()].kind == PlaceKind.Param {
+                let _ = em.materialized.insert(ins.lvalue)
+            }
+        }
+    }
+
+    let visited = Vec.with_capacity<bool>(em.hir.blocks.len())
+    let vi: u64 = 0u64
+    while vi < em.hir.blocks.len() { visited.push(false); vi = vi + 1u64 }
+    em_emit_block_cfg(mut em, 0u32, NONE_U32, mut visited, mut out, 1u32)
+    out.push_str("}\n")
+}
+
+/// Runs the full pipeline (lex -> parse -> lower HIR -> SSA -> reactive scopes -> codegen).
+pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOutput {
+    let toks = lex_all(src)
+    let ast = parse(src, move toks)
+
+    let compiled = Vec.new<CompiledFn>()
+    let need_runtime = false
+    let total_slots: u32 = 0u32
+    let total_scopes: u32 = 0u32
+    let bailouts: u32 = 0u32
+
+    let fi_idx: u64 = 0u64
+    while fi_idx < ast.fns.len() {
+        let fi = ast.fns[fi_idx]
+        let hir = lower_fn(src, ast, fi_idx.to_u32())
+        to_ssa(mut hir)
+        infer_reactive_scopes(mut hir)
+        if hir.hook_violation {
+            bailouts = bailouts + 1u32
+        } else if (hir.is_component || hir.is_hook) && hir.cache_size > 0u32 && !em_has_loop(hir) {
+            need_runtime = true
+            total_slots = total_slots + hir.cache_size
+            total_scopes = total_scopes + hir.scopes.len().to_u32()
+        }
+        let nm: view str = span_text(src, fi.name_start, fi.name_end)
+        compiled.push(CompiledFn {
+            name: nm.to_owned(),
+            is_component: fi.is_component,
+            is_hook: fi.is_hook,
+            hook_violation: fi.hook_violation,
+            cache_size: hir.cache_size,
+            scope_count: hir.scopes.len().to_u32(),
+            hir: move hir,
+        })
+        fi_idx = fi_idx + 1u64
+    }
+
+    let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
+    if need_runtime && !ast.has_compiler_runtime_import {
+        out.push_str("import { c as _c } from \"react/compiler-runtime\";\n")
+    }
+
+    // Build quick lookup from top-level node_id -> index in compiled[]
+    let fn_by_node = Map.new<u32, u64>()
+    let ci: u64 = 0u64
+    while ci < ast.fns.len() {
+        fn_by_node.insert(ast.fns[ci].node_id, ci)
+        ci = ci + 1u64
+    }
+
+    for stmt_id in ast.top_stmts {
+        let sn = ast.nodes[stmt_id.to_u64()]
+        match sn.kind {
+            NodeKind.ImportDecl => {
+                if (sn.flags & FLAG_TYPE_ONLY) == 0u32 {
+                    out.push_str(span_text(src, sn.start, sn.end).trim())
+                    out.push_byte(10u8)
+                }
+            }
+            NodeKind.TypeDecl => {
+                // Stripped during codegen
+            }
+            _ => {
+                match fn_by_node.lookup(stmt_id) {
+                    .Some(idx) => {
+                        let fi = ast.fns[idx]
+                        emit_compiled_fn(src, ast, fi, compiled[idx].hir, mut out)
+                    }
+                    .None => {
+                        emit_ts_stripped_slice(src, sn.start, sn.end, mut out)
+                        if sn.kind == NodeKind.VarDecl { out.push_byte(59u8) }
+                        out.push_byte(10u8)
+                    }
+                }
+            }
+        }
+    }
+
+    let hir_json = if want_hir { dump_hir_json(src, compiled) } else { "" }
+    let scopes_json = if want_scopes { dump_scopes_json(src, compiled) } else { "" }
+    let fn_count = compiled.len().to_u32()
+
+    CompileOutput {
+        code: out.to_str() ?? "",
+        hir_json: move hir_json,
+        scopes_json: move scopes_json,
+        cache_slots_total: total_slots,
+        scope_count_total: total_scopes,
+        bailout_count: bailouts,
+        fn_count,
+    }
+}
+
+/// Checks emitted JS code to verify every `$[i]` index is strictly `< N` in the
+/// enclosing function's `const $ = _c(N);`. Returns `(ok, max_slot, cache_n)`.
+pub fn verify_cache_slots(code: str) -> bool {
+    let b: [u8] = code
+    let n = b.len()
+    let i: u64 = 0u64
+    let cur_cap: u64 = 0u64
+    let has_cap = false
+
+    while i < n {
+        // Detect `_c(` followed by digits
+        if i + 3u64 < n && b[i] == 95u8 && b[i + 1u64] == 99u8 && b[i + 2u64] == 40u8 {
+            let j = i + 3u64
+            let val: u64 = 0u64
+            let digits = false
+            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
+                val = val * 10u64 + (b[j] - 48u8).to_u64()
+                j = j + 1u64
+                digits = true
+            }
+            if digits && j < n && b[j] == 41u8 {
+                cur_cap = val
+                has_cap = true
+                i = j + 1u64
+                continue
+            }
+        }
+        // Detect `$[` followed by digits `]`
+        if i + 2u64 < n && b[i] == 36u8 && b[i + 1u64] == 91u8 {
+            let j = i + 2u64
+            let idx: u64 = 0u64
+            let digits = false
+            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
+                idx = idx * 10u64 + (b[j] - 48u8).to_u64()
+                j = j + 1u64
+                digits = true
+            }
+            if digits && j < n && b[j] == 93u8 {
+                if !has_cap || idx >= cur_cap {
+                    return false
+                }
+                i = j + 1u64
+                continue
+            }
+        }
+        i = i + 1u64
+    }
+    true
+}
