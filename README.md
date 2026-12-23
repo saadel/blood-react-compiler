@@ -189,7 +189,7 @@ python3 -m http.server -d playground 8080
 
 ## Scope & Limitations
 
-`brc` v0.3 is an experimental pure-Blood implementation of the React Compiler architecture (**96/100** on official Meta fixtures), not yet a full drop-in replacement for `babel-plugin-react-compiler`:
+`brc` v0.3 implements the core React Compiler pipeline (**96/100** official Meta fixtures) for modern TSX/JSX components and hooks. Current boundaries relative to `babel-plugin-react-compiler`:
 
 - **`useMemo` / `useCallback` unwrapping**: Bare and `React.`-namespaced `useCallback(fn, deps)` and single-expression / single-return `useMemo(() => ..., deps)` calls are unwrapped directly into reactive scopes and `$[i]` cache slots (dropping `deps`). Calls with omitted `deps`, multiple returns, or inner control flow safely remain wrapped.
 - **Loop-body memoization**: `for`, `for..of`, and `while` loops lower into explicit `Header -> Body -> Latch -> Exit` CFG blocks with SSA `Phi` nodes. Loop blocks are marked non-splittable, and allocating or accumulator-mutating loops (including nested loops) are lifted with their accumulator declaration into one enclosing reactive scope.
