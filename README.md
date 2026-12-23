@@ -2,7 +2,7 @@
 
 A pure-Blood vertical slice of the React Compiler (auto-memoizing TSX/JSX compiler), built with zero `unsafe` and zero C/FFI dependencies in the core compiler.
 
-Compiles to a **910 KB native binary** and a **236 KB WebAssembly module (80 KB gzipped, zero host imports)** with a live 3-pane browser playground (`playground/index.html`).
+Compiles to a **942 KB native binary** and a **251 KB WebAssembly module (86 KB gzipped, zero host imports)** with a live 3-pane browser playground (`playground/index.html`).
 
 ## Before / After
 
@@ -59,12 +59,12 @@ All measurements on the same Apple Silicon macOS machine, 3 runs each (median sh
 |---|---|---:|---:|---:|---:|---:|
 | **`babel-plugin-react-compiler`** (Node v22.19.0) | Full React Compiler (Babel AST + HIR/SSA + full optimization + codegen) | **5,523.6** | 9.206 | 108.6 files/s (0.22 MB/s) | 322.5 MiB | 15 MB `node_modules` (6.9 MB plugin) |
 | **`oxc-transform-react`** (Rust 1.99.1, `--release`, LTO thin) | `oxc_transformer` TS + React JSX transform (**no auto-memoization**) | **20.3** | 0.034 | 29,609 files/s (59.6 MB/s) | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.19, `--release`) | Scoped auto-memoizing TSX/JSX compiler (parse + HIR/SSA + scopes + codegen) | **21.4** | 0.036 | 28,057 files/s (56.5 MB/s) | 5.0 MiB | **910 KB** binary / **80 KB gz** WASM |
+| **`brc`** (Blood 0.0.19, `--release`) | Scoped auto-memoizing TSX/JSX compiler (parse + HIR/SSA + scopes + codegen) | **22.3** | 0.037 | 26,956 files/s (54.3 MB/s) | 5.0 MiB | **942 KB** binary / **86 KB gz** WASM |
 
 Raw 3-run totals (ms):
 - `babel-plugin-react-compiler`: `5523.6`, `5528.1`, `5509.3` (600 ok, 0 errors, 400 memoized)
 - `oxc-transform-react`: `33.2`, `20.3`, `18.5` (600 ok, 0 errors)
-- `brc`: `21.7`, `21.3`, `21.4` (600 ok, 3,000 scopes, 23,600 cache slots, 0 bailouts)
+- `brc`: `22.4`, `22.2`, `22.3` (600 ok, 2,600 scopes, 22,400 cache slots, 0 bailouts — down from 3,000 scopes / 23,600 slots in v0.1 after `useMemo`/`useCallback` unwrapping)
 
 Notes for apples-to-apples fairness:
 - `babel-plugin-react-compiler` runs the full production React Compiler (broader language coverage, deeper alias/effect analysis, full JS/TS spec compliance).
@@ -125,6 +125,28 @@ Flat `u32`-indexed arena storage throughout (`Vec` pools, no recursive heap poin
 
 All 26 fixtures pass `verify_ssa` and `verify_cache_slots` (every emitted `$[i]` strictly `< N` in `_c(N)`).
 
+## Official React Compiler Parity Scorecard (v0.2)
+
+Tested against **100 real fixtures** fetched from `facebook/react` (`compiler/packages/babel-plugin-react-compiler/src/__tests__/fixtures/compiler/`) via [`scripts/fetch_official_fixtures.py`](scripts/fetch_official_fixtures.py) and graded by [`scripts/run_parity.py`](scripts/run_parity.py). Full per-fixture breakdown in [`parity_results.md`](parity_results.md).
+
+| Check | Passing | Total | Rate |
+|---|---:|---:|---:|
+| **All 4 checks** | **58** | 100 | 58.0% |
+| 1. Decision parity (`## Error` vs `## Code`) | **92** | 100 | 92.0% |
+| 2. Valid JS/JSX (TypeScript parser) | **100** | 100 | 100.0% |
+| 3. IR invariants (`verify_ssa` + `verify_cache_slots`) | **100** | 100 | 100.0% |
+| 4. Memoization (`const $ = _c(N)` on non-bailouts) | **51** | 85 | 60.0% |
+
+| Bucket | All 4 | Decision | Valid JS | IR | Memo |
+|---|---:|---:|---:|---:|---:|
+| `core` | 7/30 | 30/30 | 30/30 | 30/30 | 7/30 |
+| `hooks` | 18/20 | 20/20 | 20/20 | 20/20 | 18/20 |
+| `control_flow` | 15/20 | 20/20 | 20/20 | 20/20 | 15/20 |
+| `alloc_scope` | 11/15 | 15/15 | 15/15 | 15/15 | 11/15 |
+| `bailout` | 7/15 | 7/15 | 15/15 | 15/15 | 15/15 |
+
+*(Many `MEMO` misses in `core` are lowercase non-component helper fixtures like `simple.js` or `trivial.js` that Meta's own compiler test suite compiles without `_c(N)`.)*
+
 ## Usage
 
 ```sh
@@ -145,17 +167,21 @@ blood build brc.main -o brc --release
 BLOOD_WASM_LD=/path/to/wasm-ld \
   blood build brc_wasm --target wasm32-unknown-unknown --emit cdylib --opt z -o playground/brc.wasm
 
+# 100-fixture official React Compiler parity harness
+python3 scripts/fetch_official_fixtures.py
+python3 scripts/run_parity.py
+
 # Static 3-pane playground
 python3 -m http.server -d playground 8080
 ```
 
 ## Scope & Limitations
 
-This is an honest v1 vertical slice focused on the core React Compiler architecture, not a drop-in replacement for `babel-plugin-react-compiler`:
+`brc` v0.2 is a pure-Blood vertical slice of the React Compiler architecture, not a drop-in replacement for `babel-plugin-react-compiler`:
 
-- **`useMemo` / `useCallback` preservation**: Existing `useMemo`/`useCallback` calls are kept intact (with their dependencies and callbacks memoized in reactive scopes) rather than unwrapped into raw cache slots.
-- **Loop-body components**: Components containing `for`/`while` loops are parsed and verified in HIR/SSA, then emitted as TS-stripped passthrough without inner-loop memoization.
-- **Alias & effect analysis**: Reactivity and mutability inference is intraprocedural and conservative — it does not yet perform full Babel-level escape/alias tracking or custom library purity annotations.
+- **`useMemo` / `useCallback` unwrapping**: Bare and `React.`-namespaced `useCallback(fn, deps)` and single-expression / single-return `useMemo(() => ..., deps)` calls are unwrapped directly into reactive scopes and `$[i]` cache slots (dropping `deps`). Calls with omitted `deps`, multiple returns, or inner control flow safely remain wrapped.
+- **Loop-body memoization**: `for`, `for..of`, and `while` loops lower into explicit `Header -> Body -> Latch -> Exit` CFG blocks with SSA `Phi` nodes. Loop blocks are marked non-splittable, and allocating or accumulator-mutating loops (including nested loops) are lifted with their accumulator declaration into one enclosing reactive scope.
+- **Alias & effect analysis**: Reactivity and mutability inference is intraprocedural and conservative — it does not yet perform full Babel-level escape/alias tracking, ref-read validation (`ref.current`), `const` reassignment checks, or custom library purity annotations.
 - **Inline callback bodies**: Arrow function bodies inside reactive scopes emit with lightweight token-level TS stripping; complex inline TS syntax (e.g. nested destructured parameter type annotations inside inline arrows) is not yet fully lowered through HIR.
 - **JS/TS coverage**: Covers the standard component/hook subset, not full ECMAScript/TypeScript (classes, generators, decorators, regex literals, tagged templates).
 

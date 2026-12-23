@@ -1,0 +1,602 @@
+[
+  {
+    "file": "array-at-closure.js",
+    "expect": "array-at-closure.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "array-expression-spread.js",
+    "expect": "array-expression-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "call-spread.js",
+    "expect": "call-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "computed-call-spread.js",
+    "expect": "computed-call-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-bracket-in-text.jsx",
+    "expect": "jsx-bracket-in-text.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-empty-expression.js",
+    "expect": "jsx-empty-expression.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-fragment.js",
+    "expect": "jsx-fragment.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-freeze.js",
+    "expect": "jsx-freeze.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-html-entity.js",
+    "expect": "jsx-html-entity.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-member-expression.js",
+    "expect": "jsx-member-expression.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-namespaced-name.js",
+    "expect": "jsx-namespaced-name.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "jsx-spread.js",
+    "expect": "jsx-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "new-spread.js",
+    "expect": "new-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "property-call-spread.js",
+    "expect": "property-call-spread.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-call-jsx-2.js",
+    "expect": "ssa-call-jsx-2.expect.md",
+    "bucket": "alloc_scope",
+    "expected_decision": "code"
+  },
+  {
+    "file": "error.conditional-hook-unknown-hook-react-namespace.js",
+    "expect": "error.conditional-hook-unknown-hook-react-namespace.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.conditional-hooks-as-method-call.js",
+    "expect": "error.conditional-hooks-as-method-call.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.hook-ref-value.js",
+    "expect": "error.hook-ref-value.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.invalid-eval-unsupported.js",
+    "expect": "error.invalid-eval-unsupported.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.invalid-mutate-context.js",
+    "expect": "error.invalid-mutate-context.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.invalid-reassign-const.js",
+    "expect": "error.invalid-reassign-const.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.modify-state-2.js",
+    "expect": "error.modify-state-2.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.modify-state.js",
+    "expect": "error.modify-state.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.modify-useReducer-state.js",
+    "expect": "error.modify-useReducer-state.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.mutate-hook-argument.js",
+    "expect": "error.mutate-hook-argument.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.mutate-props.js",
+    "expect": "error.mutate-props.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.propertyload-hook.js",
+    "expect": "error.propertyload-hook.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.reassign-global-fn-arg.js",
+    "expect": "error.reassign-global-fn-arg.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.reassignment-to-global.js",
+    "expect": "error.reassignment-to-global.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "error.ref-optional.js",
+    "expect": "error.ref-optional.expect.md",
+    "bucket": "bailout",
+    "expected_decision": "error"
+  },
+  {
+    "file": "array-map-frozen-array.js",
+    "expect": "array-map-frozen-array.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "dce-loop.js",
+    "expect": "dce-loop.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-loop-let-undefined-decl.js",
+    "expect": "for-loop-let-undefined-decl.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-break.js",
+    "expect": "for-of-break.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-conditional-break.js",
+    "expect": "for-of-conditional-break.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-continue.js",
+    "expect": "for-of-continue.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-destructure.js",
+    "expect": "for-of-destructure.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-mutate.tsx",
+    "expect": "for-of-mutate.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-of-simple.js",
+    "expect": "for-of-simple.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "iife-inline-ternary.js",
+    "expect": "iife-inline-ternary.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "inverted-if-else.js",
+    "expect": "inverted-if-else.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "obj-mutated-after-if-else.js",
+    "expect": "obj-mutated-after-if-else.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "repro-for-loop-in-try.js",
+    "expect": "repro-for-loop-in-try.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "repro-for-of-in-try.js",
+    "expect": "repro-for-of-in-try.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-for-of.js",
+    "expect": "ssa-for-of.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-if-else.js",
+    "expect": "ssa-if-else.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-renaming-ternary.js",
+    "expect": "ssa-renaming-ternary.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "switch.js",
+    "expect": "switch.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ternary-expression.js",
+    "expect": "ternary-expression.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "weakmap-constructor.js",
+    "expect": "weakmap-constructor.expect.md",
+    "bucket": "control_flow",
+    "expected_decision": "code"
+  },
+  {
+    "file": "alias-while.js",
+    "expect": "alias-while.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "await.js",
+    "expect": "await.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "call.js",
+    "expect": "call.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "component.js",
+    "expect": "component.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "constructor.js",
+    "expect": "constructor.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "dependencies.js",
+    "expect": "dependencies.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "dominator.js",
+    "expect": "dominator.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "early-return.js",
+    "expect": "early-return.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "for-return.js",
+    "expect": "for-return.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "hir_loc_diff.js",
+    "expect": "hir_loc_diff.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "independent.js",
+    "expect": "independent.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "inverted-if.js",
+    "expect": "inverted-if.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "issue852.js",
+    "expect": "issue852.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "method-call.js",
+    "expect": "method-call.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "reassignment.js",
+    "expect": "reassignment.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "simple-alias.js",
+    "expect": "simple-alias.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "simple-scope.js",
+    "expect": "simple-scope.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "simple.js",
+    "expect": "simple.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-for.js",
+    "expect": "ssa-for.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-property.js",
+    "expect": "ssa-property.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-reassign.js",
+    "expect": "ssa-reassign.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-return.js",
+    "expect": "ssa-return.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-simple.js",
+    "expect": "ssa-simple.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-throw.js",
+    "expect": "ssa-throw.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "ssa-while.js",
+    "expect": "ssa-while.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "target-flag.js",
+    "expect": "target-flag.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "timers.js",
+    "expect": "timers.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "trivial.js",
+    "expect": "trivial.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "try-catch.js",
+    "expect": "try-catch.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "while-break.js",
+    "expect": "while-break.expect.md",
+    "bucket": "core",
+    "expected_decision": "code"
+  },
+  {
+    "file": "aliased_usememo.js",
+    "expect": "aliased_usememo.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "allow-global-mutation-unused-usecallback.js",
+    "expect": "allow-global-mutation-unused-usecallback.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "consecutive-use-memo.ts",
+    "expect": "consecutive-use-memo.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "drop-methodcall-usecallback.js",
+    "expect": "drop-methodcall-usecallback.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "drop-methodcall-usememo.js",
+    "expect": "drop-methodcall-usememo.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "hook-call.js",
+    "expect": "hook-call.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "hook-noAlias.js",
+    "expect": "hook-noAlias.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "repro-useMemo-if-else-both-early-return.js",
+    "expect": "repro-useMemo-if-else-both-early-return.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "skip-useMemoCache.js",
+    "expect": "skip-useMemoCache.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "use-effect-cleanup-reassigns.js",
+    "expect": "use-effect-cleanup-reassigns.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "use-memo-simple.js",
+    "expect": "use-memo-simple.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useCallback-set-ref-nested-property.js",
+    "expect": "useCallback-set-ref-nested-property.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-arg-memoized.js",
+    "expect": "useEffect-arg-memoized.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-external-mutate.js",
+    "expect": "useEffect-external-mutate.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-global-pruned.js",
+    "expect": "useEffect-global-pruned.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-method-call.js",
+    "expect": "useEffect-method-call.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-namespace-pruned.js",
+    "expect": "useEffect-namespace-pruned.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useEffect-snap-test.js",
+    "expect": "useEffect-snap-test.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useMemo-inlining-block-return.js",
+    "expect": "useMemo-inlining-block-return.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  },
+  {
+    "file": "useMemo-simple.js",
+    "expect": "useMemo-simple.expect.md",
+    "bucket": "hooks",
+    "expected_decision": "code"
+  }
+]

@@ -133,6 +133,22 @@ pub struct Terminal {
     value: u32,       // Branch test / Return value (NONE_U32 for bare return)
 }
 
+@derive(Copy)
+pub struct LoopRegion {
+    id: u32,
+    kind: u8,          // 0 = for, 1 = for..of, 2 = while
+    preheader_bb: u32,
+    header_bb: u32,
+    body_bb: u32,
+    latch_bb: u32,
+    exit_bb: u32,
+    ast_node: u32,
+    init_instr_start: u32, // range in preheader_bb.instrs for for-loop init (to skip re-emitting)
+    init_instr_end: u32,
+    parent_loop: u32,
+    has_alloc: bool,
+}
+
 pub struct BasicBlock {
     id: u32,
     phis: Vec<PhiNode>,
@@ -140,6 +156,7 @@ pub struct BasicBlock {
     term: Terminal,
     preds: Vec<u32>,
     idom: u32,
+    loop_id: u32, // NONE_U32 if outside any loop
 }
 
 @derive(Copy)
@@ -156,6 +173,8 @@ pub struct ReactiveScope {
     // Cache slot base indices assigned in reactive pass
     dep_slot_base: u32,
     decl_slot_base: u32,
+    // If loop_id != NONE_U32, this scope wraps the entire loop region (and its accumulators)
+    loop_id: u32,
 }
 
 pub struct HirFn {
@@ -177,6 +196,7 @@ pub struct HirFn {
     scopes: Vec<ReactiveScope>,
     scope_deps: Vec<u32>,
     scope_decls: Vec<u32>,
+    loops: Vec<LoopRegion>,
     cache_size: u32,
     // Next synthetic identifier id
     next_ident_id: u32,
@@ -206,6 +226,7 @@ pub fn HirFn.new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_
         scopes: Vec.new<ReactiveScope>(),
         scope_deps: Vec.new<u32>(),
         scope_decls: Vec.new<u32>(),
+        loops: Vec.new<LoopRegion>(),
         cache_size: 0u32,
         next_ident_id: 0u32,
         ident_names: Vec.new<str>(),
@@ -222,6 +243,7 @@ pub fn hir_new_block(mut h: HirFn) -> u32 {
         term: Terminal { kind: TermKind.Unreachable, target: NONE_U32, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32 },
         preds: Vec.new<u32>(),
         idom: NONE_U32,
+        loop_id: NONE_U32,
     })
     id
 }
@@ -487,6 +509,66 @@ fn l_collect_captures(l: Lowerer, ast: Ast, node_id: u32, mut out: Vec<u32>, mut
     }
 }
 
+/// Returns 1 for useMemo / React.useMemo, 2 for useCallback / React.useCallback, else 0.
+fn l_memo_hook_kind(src: view str, ast: Ast, callee_id: u32) -> u8 {
+    if callee_id == NONE_U32 || callee_id.to_u64() >= ast.nodes.len() { return 0u8 }
+    let cn = ast.nodes[callee_id.to_u64()]
+    if cn.kind == NodeKind.Ident {
+        let nm: view str = span_text(src, cn.start, cn.end)
+        if nm == "useMemo" { return 1u8 }
+        if nm == "useCallback" { return 2u8 }
+        return 0u8
+    }
+    if cn.kind == NodeKind.Member && cn.a != NONE_U32 && cn.a.to_u64() < ast.nodes.len() {
+        let obj_n = ast.nodes[cn.a.to_u64()]
+        if obj_n.kind == NodeKind.Ident && span_text(src, obj_n.start, obj_n.end) == "React" {
+            let prop: view str = span_text(src, cn.name_start, cn.name_end)
+            if prop == "useMemo" { return 1u8 }
+            if prop == "useCallback" { return 2u8 }
+        }
+    }
+    0u8
+}
+
+/// Returns true if a BlockStmt body of `useMemo(() => { ... }, deps)` is safe to inline:
+/// no control flow / nested decls, no shadowing of existing locals, and exactly one
+/// `return expr;` as the final statement.
+fn l_is_safe_inline_memo_block(l: Lowerer, ast: Ast, block_id: u32) -> bool {
+    if block_id == NONE_U32 || block_id.to_u64() >= ast.nodes.len() { return false }
+    let bn = ast.nodes[block_id.to_u64()]
+    if bn.kind != NodeKind.BlockStmt || bn.b == 0u32 { return false }
+    let last_idx = bn.b - 1u32
+    let i: u32 = 0u32
+    while i < bn.b {
+        let sid = ast.children[(bn.a + i).to_u64()]
+        let sn = ast.nodes[sid.to_u64()]
+        if i == last_idx {
+            if sn.kind != NodeKind.ReturnStmt || sn.a == NONE_U32 { return false }
+        } else {
+            match sn.kind {
+                NodeKind.VarDecl => {
+                    if (sn.flags & FLAG_SHORTHAND) != 0u32 {
+                        let j: u32 = 0u32
+                        while j < sn.b {
+                            let pp = ast.pat_props[(sn.a + j).to_u64()]
+                            let nm: view str = span_text(l.src, pp.local_start, pp.local_end)
+                            if l.env.get_view(nm) is .Some(_) { return false }
+                            j = j + 1u32
+                        }
+                    } else {
+                        let nm: view str = span_text(l.src, sn.name_start, sn.name_end)
+                        if l.env.get_view(nm) is .Some(_) { return false }
+                    }
+                }
+                NodeKind.EmptyStmt => {}
+                _ => { return false }
+            }
+        }
+        i = i + 1u32
+    }
+    true
+}
+
 fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
     if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() {
         let lv = hir_new_temp(mut l.hir, l.cur_block)
@@ -615,6 +697,38 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             }
         }
         NodeKind.Call => {
+            // Unwrap useMemo(fn, deps) / React.useMemo(fn, deps) and
+            // useCallback(fn, deps) / React.useCallback(fn, deps) when safe.
+            let memo_kind = l_memo_hook_kind(l.src, ast, n.a)
+            if memo_kind != 0u8 && n.c >= 2u32 {
+                let arg0_id = ast.children[n.b.to_u64()]
+                if arg0_id != NONE_U32 && arg0_id.to_u64() < ast.nodes.len() {
+                    let arg0 = ast.nodes[arg0_id.to_u64()]
+                    if arg0.kind == NodeKind.ArrowFn {
+                        if memo_kind == 2u8 {
+                            // useCallback(fn, deps) -> emit closure directly, drop deps
+                            return l_lower_expr(mut l, ast, arg0_id)
+                        }
+                        if memo_kind == 1u8 && arg0.b == 0u32 {
+                            // useMemo(() => expr, deps) or single-return block body
+                            if (arg0.flags & FLAG_BLOCK_BODY) == 0u32 {
+                                return l_lower_expr(mut l, ast, arg0.c)
+                            }
+                            if l_is_safe_inline_memo_block(l, ast, arg0.c) {
+                                let bn = ast.nodes[arg0.c.to_u64()]
+                                let i: u32 = 0u32
+                                while i + 1u32 < bn.b {
+                                    l_lower_stmt(mut l, ast, ast.children[(bn.a + i).to_u64()])
+                                    i = i + 1u32
+                                }
+                                let ret_n = ast.nodes[ast.children[(bn.a + bn.b - 1u32).to_u64()].to_u64()]
+                                return l_lower_expr(mut l, ast, ret_n.a)
+                            }
+                        }
+                    }
+                }
+            }
+
             let callee = l_lower_expr(mut l, ast, n.a)
             let tmp_args = Vec.new<u32>()
             let i: u32 = 0u32
@@ -634,10 +748,8 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             if (n.flags & FLAG_OPTIONAL) != 0u32 { flags = flags + HF_OPTIONAL }
             if (n.flags & FLAG_IS_HOOK_CALL) != 0u32 {
                 flags = flags + HF_IS_HOOK
-                let cn = ast.nodes[n.a.to_u64()]
-                let cname: view str = span_text(l.src, cn.start, cn.end)
-                if cname == "useMemo" { flags = flags + HF_USE_MEMO }
-                else if cname == "useCallback" { flags = flags + HF_USE_CALLBACK }
+                if memo_kind == 1u8 { flags = flags + HF_USE_MEMO }
+                else if memo_kind == 2u8 { flags = flags + HF_USE_CALLBACK }
             }
             ins.flags = flags
             // Preserve AST node index for call fallback
@@ -906,16 +1018,52 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             l.cur_block = merge_bb
         }
         NodeKind.ForStmt | NodeKind.ForOfStmt | NodeKind.WhileStmt => {
-            // Lower loop cleanly into header/body/exit blocks
-            let header_bb = hir_new_block(mut l.hir)
-            let body_bb = hir_new_block(mut l.hir)
-            let exit_bb = hir_new_block(mut l.hir)
+            // Lower loop into explicit Header -> Body -> Latch -> Exit blocks
+            let preheader_bb = l.cur_block
+            let parent_loop = l.hir.blocks[preheader_bb.to_u64()].loop_id
+            let loop_id = l.hir.loops.len().to_u32()
+            let loop_kind: u8 = match n.kind {
+                NodeKind.ForStmt => 0u8,
+                NodeKind.ForOfStmt => 1u8,
+                _ => 2u8,
+            }
+            let init_start = l.hir.blocks[preheader_bb.to_u64()].instrs.len().to_u32()
+            let saved_env = l.env.clone()
             if n.kind == NodeKind.ForStmt && n.a != NONE_U32 {
                 l_lower_stmt(mut l, ast, n.a)
             }
-            l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+            let init_end = l.hir.blocks[preheader_bb.to_u64()].instrs.len().to_u32()
+
+            let header_bb = hir_new_block(mut l.hir)
+            let body_bb = hir_new_block(mut l.hir)
+            let latch_bb = hir_new_block(mut l.hir)
+            let exit_bb = hir_new_block(mut l.hir)
+            l.hir.blocks[header_bb.to_u64()].loop_id = loop_id
+            l.hir.blocks[body_bb.to_u64()].loop_id = loop_id
+            l.hir.blocks[latch_bb.to_u64()].loop_id = loop_id
+
+            let instr_before_loop = l.hir.instrs.len()
+            let loops_before = l.hir.loops.len()
+            l.hir.loops.push(LoopRegion {
+                id: loop_id,
+                kind: loop_kind,
+                preheader_bb,
+                header_bb,
+                body_bb,
+                latch_bb,
+                exit_bb,
+                ast_node: node_id,
+                init_instr_start: init_start,
+                init_instr_end: init_end,
+                parent_loop,
+                has_alloc: false,
+            })
+
+            l.hir.blocks[preheader_bb.to_u64()].term = Terminal {
                 kind: TermKind.Goto, target: header_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
             }
+
+            // Header block
             l.cur_block = header_bb
             let test_expr = match n.kind {
                 NodeKind.ForStmt => n.b,
@@ -932,20 +1080,62 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             l.hir.blocks[header_bb.to_u64()].term = Terminal {
                 kind: TermKind.Branch, target: body_bb, alternate: exit_bb, fallthrough: exit_bb, value: test_p,
             }
+
+            // Body block
             l.cur_block = body_bb
+            if n.kind == NodeKind.ForOfStmt && n.name_start != NONE_U32 && n.name_end != NONE_U32 {
+                let iter_var = l_bind_local(mut l, n.name_start, n.name_end, PlaceKind.Local)
+                let ins = hir_blank_instr(iter_var, InstrKind.LoadLocal)
+                ins.op1 = test_p
+                let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+            }
             let body_node = match n.kind {
                 NodeKind.ForStmt => n.d,
                 _ => n.b,
             }
             l_lower_stmt(mut l, ast, body_node)
-            if n.kind == NodeKind.ForStmt && n.c != NONE_U32 && !l_block_terminated(l, l.cur_block) {
-                l_lower_expr(mut l, ast, n.c)
-            }
-            if !l_block_terminated(l, l.cur_block) {
+            let body_falls_through = !l_block_terminated(l, l.cur_block)
+            if body_falls_through {
                 l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                    kind: TermKind.Goto, target: latch_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                }
+            }
+
+            // Latch block (only emit update & back-edge when body can reach latch)
+            if body_falls_through {
+                l.cur_block = latch_bb
+                if n.kind == NodeKind.ForStmt && n.c != NONE_U32 {
+                    let _ = l_lower_expr(mut l, ast, n.c)
+                }
+                l.hir.blocks[latch_bb.to_u64()].term = Terminal {
                     kind: TermKind.Goto, target: header_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
                 }
             }
+
+            // Detect if any instruction inside this loop (or nested loop) allocates
+            let saw_alloc = false
+            let k = instr_before_loop
+            while k < l.hir.instrs.len() {
+                if l.hir.instrs[k].allocates {
+                    saw_alloc = true
+                    break
+                }
+                k = k + 1u64
+            }
+            if !saw_alloc {
+                let li = loops_before + 1u64
+                while li < l.hir.loops.len() {
+                    if l.hir.loops[li].has_alloc {
+                        saw_alloc = true
+                        break
+                    }
+                    li = li + 1u64
+                }
+            }
+            l.hir.loops[loop_id.to_u64()].has_alloc = saw_alloc
+
+            // Keep outer variable bindings intact after loop (loop-local `let i` does not leak)
+            l.env = move saved_env
             l.cur_block = exit_bb
         }
         _ => {}

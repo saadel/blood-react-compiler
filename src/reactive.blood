@@ -155,6 +155,44 @@ fn scope_has_alloc(hir: HirFn, bid: u32, start_idx: u32, end_idx: u32) -> bool {
     false
 }
 
+fn block_in_loop_tree(hir: HirFn, bid: u32, root_loop_id: u32) -> bool {
+    if bid == NONE_U32 || bid.to_u64() >= hir.blocks.len() { return false }
+    let lid = hir.blocks[bid.to_u64()].loop_id
+    let guard: u32 = 0u32
+    while lid != NONE_U32 && guard < 32u32 {
+        if lid == root_loop_id { return true }
+        if lid.to_u64() >= hir.loops.len() { return false }
+        lid = hir.loops[lid.to_u64()].parent_loop
+        guard = guard + 1u32
+    }
+    false
+}
+
+/// Checks if a loop tree contains any allocation, reassignment of an outer variable,
+/// or method call mutation on an outer accumulator (e.g. `items.push(...)`).
+fn loop_has_alloc_or_acc(hir: HirFn, lr: LoopRegion, outer_idents: Vec<u32>) -> bool {
+    if lr.has_alloc { return true }
+    let bi: u64 = 0u64
+    while bi < hir.blocks.len() {
+        if block_in_loop_tree(hir, bi.to_u32(), lr.id) {
+            for iid in hir.blocks[bi].instrs {
+                let ins = hir.instrs[iid.to_u64()]
+                if is_alloc_instr(ins) { return true }
+                if ins.kind == InstrKind.StoreLocal && (ins.flags & HF_REASSIGN) != 0u32 && ins.lvalue != NONE_U32 {
+                    let id = hir.places[ins.lvalue.to_u64()].ident_id
+                    if outer_idents.contains(id) { return true }
+                }
+                if ins.kind == InstrKind.AssignProp && ins.op1 != NONE_U32 {
+                    let id = hir.places[ins.op1.to_u64()].ident_id
+                    if outer_idents.contains(id) { return true }
+                }
+            }
+        }
+        bi = bi + 1u64
+    }
+    false
+}
+
 /// Runs reactivity inference, mutability marking, scope inference, merging, pruning,
 /// and cache slot assignment on a single HirFn in SSA form.
 pub fn infer_reactive_scopes(mut hir: HirFn) {
@@ -166,6 +204,43 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     // Skip non-component / non-hook functions and hook-rule violations (bailout).
     if (!hir.is_component && !hir.is_hook) || hir.hook_violation {
         return
+    }
+
+    // 0. Additional Rules-of-React safety bailouts (mutating props/hook-args/state/context).
+    let vi: u64 = 0u64
+    while vi < hir.instrs.len() {
+        let vins = hir.instrs[vi]
+        if vins.kind == InstrKind.AssignProp && vins.op1 != NONE_U32 {
+            let target_pl = hir.places[vins.op1.to_u64()]
+            if target_pl.def_instr != NONE_U32 {
+                let tdi = hir.instrs[target_pl.def_instr.to_u64()]
+                if tdi.kind == InstrKind.PropertyLoad && tdi.op1 != NONE_U32 {
+                    let base_pl = hir.places[tdi.op1.to_u64()]
+                    if base_pl.kind == PlaceKind.Param {
+                        hir.hook_violation = true
+                        hir.violation_code = 5u8
+                        return
+                    }
+                    if base_pl.def_instr != NONE_U32 {
+                        let bdi = hir.instrs[base_pl.def_instr.to_u64()]
+                        if is_hook_instr(bdi) {
+                            hir.hook_violation = true
+                            hir.violation_code = 5u8
+                            return
+                        }
+                        if bdi.kind == InstrKind.DestructureProp && bdi.op1 != NONE_U32 {
+                            let hdi = hir.places[bdi.op1.to_u64()].def_instr
+                            if hdi != NONE_U32 && is_hook_instr(hir.instrs[hdi.to_u64()]) {
+                                hir.hook_violation = true
+                                hir.violation_code = 5u8
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        vi = vi + 1u64
     }
 
     // 1. Seed reactivity & mutability
@@ -251,6 +326,7 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     }
 
     // 3. Build initial contiguous candidate scopes per block
+    //    Loop blocks are non-splittable: never place reactive scopes inside a loop.
     let raw_scopes = Vec.new<ReactiveScope>()
     let raw_deps: Vec<Vec<u32>> = Vec.new<Vec<u32>>()
     let raw_decls: Vec<Vec<u32>> = Vec.new<Vec<u32>>()
@@ -258,7 +334,221 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     let bi: u64 = 0u64
     while bi < hir.blocks.len() {
         let bid = bi.to_u32()
-        let len = hir.blocks[bi].instrs.len()
+        // Skip blocks inside any loop (reactive scopes cannot live inside loops).
+        if hir.blocks[bi].loop_id != NONE_U32 {
+            bi = bi + 1u64
+            continue
+        }
+
+        // Check if a top-level loop starts right after this block (`preheader_bb == bid`).
+        let loop_opt: Option<LoopRegion> = .None
+        for lr in hir.loops {
+            if lr.parent_loop == NONE_U32 && lr.preheader_bb == bid {
+                loop_opt = .Some(lr)
+                break
+            }
+        }
+
+        // Determine the instruction limit for normal (non-loop) scopes in this block.
+        let norm_limit = hir.blocks[bi].instrs.len()
+        let acc_start_idx: u64 = norm_limit
+        let loop_scope_opt: Option<ReactiveScope> = .None
+        let loop_deps_vec = Vec.new<u32>()
+        let loop_decls_vec = Vec.new<u32>()
+
+        if loop_opt is .Some(lr) {
+            let init_s = lr.init_instr_start.to_u64()
+            if init_s < norm_limit {
+                norm_limit = init_s
+            }
+            // Collect ident_ids defined in this block before the loop init (potential accumulators).
+            let pre_idents = Vec.new<u32>()
+            let pi_k: u64 = 0u64
+            while pi_k < norm_limit {
+                let p_iid = hir.blocks[bi].instrs[pi_k]
+                let p_ins = hir.instrs[p_iid.to_u64()]
+                if p_ins.kind == InstrKind.StoreLocal && p_ins.lvalue != NONE_U32 {
+                    let pid_i = hir.places[p_ins.lvalue.to_u64()].ident_id
+                    if !pre_idents.contains(pid_i) { pre_idents.push(pid_i) }
+                }
+                pi_k = pi_k + 1u64
+            }
+
+            // Collect ident_ids read or reassigned inside the loop tree.
+            let loop_used_idents = Vec.new<u32>()
+            let loop_def_idents = Vec.new<u32>()
+            let lbi: u64 = 0u64
+            while lbi < hir.blocks.len() {
+                if block_in_loop_tree(hir, lbi.to_u32(), lr.id) {
+                    for lph in hir.blocks[lbi].phis {
+                        if !loop_def_idents.contains(lph.ident_id) { loop_def_idents.push(lph.ident_id) }
+                    }
+                    for liid in hir.blocks[lbi].instrs {
+                        let lins = hir.instrs[liid.to_u64()]
+                        if lins.lvalue != NONE_U32 {
+                            let lid_i = hir.places[lins.lvalue.to_u64()].ident_id
+                            if !loop_def_idents.contains(lid_i) { loop_def_idents.push(lid_i) }
+                            if !loop_used_idents.contains(lid_i) { loop_used_idents.push(lid_i) }
+                        }
+                        reads.clear()
+                        instr_read_places(hir, lins, mut reads)
+                        for rp in reads {
+                            if rp != NONE_U32 && rp.to_u64() < hir.places.len() {
+                                let rid_i = hir.places[rp.to_u64()].ident_id
+                                if !loop_used_idents.contains(rid_i) { loop_used_idents.push(rid_i) }
+                            }
+                        }
+                    }
+                }
+                lbi = lbi + 1u64
+            }
+
+            // Find the accumulator declaration(s) in preheader_bb (StoreLocal of an outer var used in loop).
+            let acc_places = Vec.new<u32>()
+            let acc_idents = Vec.new<u32>()
+            let first_acc = norm_limit
+            let ak: u64 = norm_limit
+            while ak > 0u64 {
+                ak = ak - 1u64
+                let a_iid = hir.blocks[bi].instrs[ak]
+                let a_ins = hir.instrs[a_iid.to_u64()]
+                if a_ins.kind == InstrKind.StoreLocal && a_ins.lvalue != NONE_U32 {
+                    let aid = hir.places[a_ins.lvalue.to_u64()].ident_id
+                    if loop_used_idents.contains(aid) {
+                        first_acc = ak
+                        if !acc_idents.contains(aid) { acc_idents.push(aid) }
+                        if !acc_places.contains(a_ins.lvalue) { acc_places.push(a_ins.lvalue) }
+                        // Also include its immediate initializer instruction(s) if inside same block
+                        if a_ins.op2 != NONE_U32 && hir.places[a_ins.op2.to_u64()].def_block == bid {
+                            let d_iid = hir.places[a_ins.op2.to_u64()].def_instr
+                            if d_iid != NONE_U32 {
+                                let dk = ak
+                                while dk > 0u64 {
+                                    dk = dk - 1u64
+                                    if hir.blocks[bi].instrs[dk] == d_iid {
+                                        first_acc = dk
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                        continue
+                    }
+                }
+                if first_acc < norm_limit {
+                    // Stop extending backwards once we hit an unrelated statement
+                    let is_init_helper = a_ins.kind == InstrKind.LoadConst || a_ins.kind == InstrKind.ArrayExpr || a_ins.kind == InstrKind.ObjectExpr
+                    if !is_init_helper { break }
+                }
+            }
+
+            if loop_has_alloc_or_acc(hir, lr, pre_idents) && acc_places.len() > 0u64 {
+                // Collect external reactive dependencies of the loop (deduped by ident_id).
+                let dep_idents = Vec.new<u32>()
+                let lbi2: u64 = 0u64
+                while lbi2 < hir.blocks.len() {
+                    if block_in_loop_tree(hir, lbi2.to_u32(), lr.id) {
+                        for liid in hir.blocks[lbi2].instrs {
+                            reads.clear()
+                            instr_read_places(hir, hir.instrs[liid.to_u64()], mut reads)
+                            for rp in reads {
+                                if rp == NONE_U32 || rp.to_u64() >= hir.places.len() { continue }
+                                let rpl = hir.places[rp.to_u64()]
+                                if acc_idents.contains(rpl.ident_id) { continue }
+                                if rpl.def_block != NONE_U32 && block_in_loop_tree(hir, rpl.def_block, lr.id) { continue }
+                                // Skip loop init variable `let i = 0`
+                                if rpl.def_block == bid && rpl.def_instr != NONE_U32 {
+                                    let is_for_init = false
+                                    let fk = lr.init_instr_start.to_u64()
+                                    while fk < lr.init_instr_end.to_u64() && fk < hir.blocks[bi].instrs.len() {
+                                        if hir.blocks[bi].instrs[fk] == rpl.def_instr { is_for_init = true; break }
+                                        fk = fk + 1u64
+                                    }
+                                    if is_for_init { continue }
+                                }
+                                if is_cacheable_dep(hir, rp) && !dep_idents.contains(rpl.ident_id) {
+                                    dep_idents.push(rpl.ident_id)
+                                    loop_deps_vec.push(rp)
+                                }
+                            }
+                        }
+                    }
+                    lbi2 = lbi2 + 1u64
+                }
+
+                // Collect accumulator outputs used after the loop (at or after exit_bb).
+                let decl_idents = Vec.new<u32>()
+                let obi: u64 = 0u64
+                while obi < hir.blocks.len() {
+                    if obi != bid.to_u64() && !block_in_loop_tree(hir, obi.to_u32(), lr.id) {
+                        let oblk = hir.blocks[obi]
+                        for oiid in oblk.instrs {
+                            reads.clear()
+                            instr_read_places(hir, hir.instrs[oiid.to_u64()], mut reads)
+                            for rp in reads {
+                                if rp != NONE_U32 && rp.to_u64() < hir.places.len() {
+                                    let rid_i = hir.places[rp.to_u64()].ident_id
+                                    if acc_idents.contains(rid_i) && !decl_idents.contains(rid_i) {
+                                        decl_idents.push(rid_i)
+                                        // Use the accumulator's preheader place as the canonical decl
+                                        for ap in acc_places {
+                                            if hir.places[ap.to_u64()].ident_id == rid_i {
+                                                loop_decls_vec.push(ap)
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if oblk.term.value != NONE_U32 && oblk.term.value.to_u64() < hir.places.len() {
+                            let tid_i = hir.places[oblk.term.value.to_u64()].ident_id
+                            if acc_idents.contains(tid_i) && !decl_idents.contains(tid_i) {
+                                decl_idents.push(tid_i)
+                                for ap in acc_places {
+                                    if hir.places[ap.to_u64()].ident_id == tid_i {
+                                        loop_decls_vec.push(ap)
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    obi = obi + 1u64
+                }
+
+                if loop_decls_vec.len() > 0u64 {
+                    acc_start_idx = first_acc
+                    norm_limit = first_acc
+                    // Mark loop outputs reactive if the loop has any reactive deps
+                    if loop_deps_vec.len() > 0u64 {
+                        for dp_out in loop_decls_vec {
+                            hir.places[dp_out.to_u64()].reactive = true
+                        }
+                    }
+                    let end_i = if hir.blocks[bi].instrs.len() > 0u64 {
+                        (hir.blocks[bi].instrs.len() - 1u64).to_u32()
+                    } else {
+                        0u32
+                    }
+                    loop_scope_opt = .Some(ReactiveScope {
+                        id: 0u32,
+                        block_id: bid,
+                        start_idx: acc_start_idx.to_u32(),
+                        end_idx: end_i,
+                        deps_start: 0u32,
+                        deps_len: 0u32,
+                        decls_start: 0u32,
+                        decls_len: 0u32,
+                        dep_slot_base: 0u32,
+                        decl_slot_base: 0u32,
+                        loop_id: lr.id,
+                    })
+                }
+            }
+        }
+
+        let len = norm_limit
         let idx: u64 = 0u64
         while idx < len {
             let iid = hir.blocks[bi].instrs[idx]
@@ -353,12 +643,21 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                         decls_len: 0u32,
                         dep_slot_base: 0u32,
                         decl_slot_base: 0u32,
+                        loop_id: NONE_U32,
                     })
                     raw_deps.push(move d_in)
                     raw_decls.push(move o_out)
                 }
             }
             idx = end.to_u64() + 1u64
+        }
+
+        if loop_scope_opt is .Some(lsc) {
+            let lsc2 = lsc
+            lsc2.id = raw_scopes.len().to_u32()
+            raw_scopes.push(lsc2)
+            raw_deps.push(move loop_deps_vec)
+            raw_decls.push(move loop_decls_vec)
         }
         bi = bi + 1u64
     }
@@ -392,6 +691,7 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             decls_len: ol,
             dep_slot_base: dep_base,
             decl_slot_base: decl_base,
+            loop_id: sc.loop_id,
         })
 
         let k = sc.start_idx

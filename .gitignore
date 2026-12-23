@@ -1,6 +1,9 @@
 # Generated benchmark corpus (regenerate via `python3 bench/gen_corpus.py`)
 bench/corpus/
 
+# Downloaded official React Compiler parity fixtures (regenerate via `python3 scripts/fetch_official_fixtures.py`)
+parity_fixtures/
+
 # Build & toolchain caches
 .blood/
 brc

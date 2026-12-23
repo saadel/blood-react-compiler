@@ -365,12 +365,16 @@ pub fn to_ssa(mut hir: HirFn) {
         b = b + 1u64
     }
 
-    // 2. Collect defs per ident_id across blocks
+    // 2. Collect defs per ident_id across blocks (and remember source name span per ident_id)
     let n_idents = hir.next_ident_id.to_u64()
     let def_blocks: Vec<Vec<u32>> = Vec.with_capacity<Vec<u32>>(n_idents)
+    let ident_ns = Vec.with_capacity<u32>(n_idents)
+    let ident_ne = Vec.with_capacity<u32>(n_idents)
     let id_i: u64 = 0u64
     while id_i < n_idents {
         def_blocks.push(Vec.new<u32>())
+        ident_ns.push(NONE_U32)
+        ident_ne.push(NONE_U32)
         id_i = id_i + 1u64
     }
     b = 0u64
@@ -378,9 +382,16 @@ pub fn to_ssa(mut hir: HirFn) {
         for iid in hir.blocks[b].instrs {
             let lv = hir.instrs[iid.to_u64()].lvalue
             if lv != NONE_U32 {
-                let ident = hir.places[lv.to_u64()].ident_id.to_u64()
-                if ident < n_idents && !def_blocks[ident].contains(b.to_u32()) {
-                    def_blocks[ident].push(b.to_u32())
+                let pl = hir.places[lv.to_u64()]
+                let ident = pl.ident_id.to_u64()
+                if ident < n_idents {
+                    if !def_blocks[ident].contains(b.to_u32()) {
+                        def_blocks[ident].push(b.to_u32())
+                    }
+                    if ident_ns[ident] == NONE_U32 && pl.name_start != NONE_U32 {
+                        ident_ns[ident] = pl.name_start
+                        ident_ne[ident] = pl.name_end
+                    }
                 }
             }
         }
@@ -408,7 +419,7 @@ pub fn to_ssa(mut hir: HirFn) {
                 for f in df[db.to_u64()] {
                     if !has_phi[f.to_u64()][id_u] {
                         has_phi[f.to_u64()][id_u] = true
-                        let phi_p = hir_new_named_place(mut hir, id_u.to_u32(), NONE_U32, NONE_U32, PlaceKind.Local, f)
+                        let phi_p = hir_new_named_place(mut hir, id_u.to_u32(), ident_ns[id_u], ident_ne[id_u], PlaceKind.Local, f)
                         hir.blocks[f.to_u64()].phis.push(PhiNode {
                             place: phi_p,
                             ident_id: id_u.to_u32(),

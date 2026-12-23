@@ -591,7 +591,7 @@ fn p_parse_jsx_tag_name(mut p: Parser) -> (u32, u32) {
     let first = p_adv(mut p)
     let start = first.start
     let end = first.start + first.len
-    while p_kind(p) == TokKind.Dot || p_kind(p) == TokKind.Minus {
+    while p_kind(p) == TokKind.Dot || p_kind(p) == TokKind.Minus || p_kind(p) == TokKind.Colon {
         p_adv(mut p)
         let part = p_adv(mut p)
         end = part.start + part.len
@@ -1087,16 +1087,24 @@ fn p_parse_postfix(mut p: Parser) -> u32 {
             let is_hk = false
             let cn = p.ast.nodes[expr.to_u64()]
             if cn.kind == NodeKind.Ident {
-                let cname_is_hook = is_hook_name(span_text(p.src, cn.start, cn.end))
+                let cname: view str = span_text(p.src, cn.start, cn.end)
+                if cname == "eval" && p.cur_violation == 0u8 {
+                    p.cur_violation = 6u8
+                }
+                let cname_is_hook = is_hook_name(cname)
                 if cname_is_hook {
                     is_hk = true
-                    if p.cur_violation == 0u8 {
-                        if p.in_nested_fn > 0u32 { p.cur_violation = 3u8 }
-                        else if p.in_loop > 0u32 { p.cur_violation = 2u8 }
-                        else if p.in_cond > 0u32 { p.cur_violation = 1u8 }
-                        else if p.in_logical > 0u32 { p.cur_violation = 4u8 }
-                    }
                 }
+            } else if cn.kind == NodeKind.Member && cn.a != NONE_U32 {
+                if is_hook_name(span_text(p.src, cn.name_start, cn.name_end)) {
+                    is_hk = true
+                }
+            }
+            if is_hk && p.cur_violation == 0u8 {
+                if p.in_nested_fn > 0u32 { p.cur_violation = 3u8 }
+                else if p.in_loop > 0u32 { p.cur_violation = 2u8 }
+                else if p.in_cond > 0u32 { p.cur_violation = 1u8 }
+                else if p.in_logical > 0u32 { p.cur_violation = 4u8 }
             }
             let n = p_blank(NodeKind.Call, cn.start, end)
             n.a = expr
@@ -1411,39 +1419,62 @@ fn p_parse_stmt(mut p: Parser) -> u32 {
     if k == TokKind.KwFor {
         let kw = p_adv(mut p)
         p_match(mut p, TokKind.LParen)
-        // Detect for-of / for-in vs C-style for
+        // Detect for-of / for-in vs C-style for (including destructured `for (const {a} of xs)` / `for (const [k, v] of xs)`)
         let init = NONE_U32
         if p_kind(p) == TokKind.KwConst || p_kind(p) == TokKind.KwLet || p_kind(p) == TokKind.KwVar {
             let vkw = p_adv(mut p)
-            let nt = p_adv(mut p)
-            if p_kind(p) == TokKind.KwOf || p_kind(p) == TokKind.KwIn {
-                p_adv(mut p)
-                let iter_expr = p_parse_assign(mut p)
-                p_match(mut p, TokKind.RParen)
-                p.in_loop = p.in_loop + 1u32
-                let body = p_parse_stmt(mut p)
-                p.in_loop = p.in_loop - 1u32
-                let end = p.ast.nodes[body.to_u64()].end
-                let n = p_blank(NodeKind.ForOfStmt, kw.start, end)
-                n.name_start = nt.start
-                n.name_end = nt.start + nt.len
-                n.a = iter_expr
-                n.b = body
-                return p_add(mut p, move n)
+            if p_kind(p) == TokKind.LBrace || p_kind(p) == TokKind.LBracket {
+                let open = p_kind(p)
+                let close = if open == TokKind.LBrace { TokKind.RBrace } else { TokKind.RBracket }
+                p_skip_balanced(mut p, open, close)
+                if p_kind(p) == TokKind.KwOf || p_kind(p) == TokKind.KwIn {
+                    p_adv(mut p)
+                    let iter_expr = p_parse_assign(mut p)
+                    p_match(mut p, TokKind.RParen)
+                    p.in_loop = p.in_loop + 1u32
+                    let body = p_parse_stmt(mut p)
+                    p.in_loop = p.in_loop - 1u32
+                    let end = p.ast.nodes[body.to_u64()].end
+                    let n = p_blank(NodeKind.ForOfStmt, kw.start, end)
+                    n.a = iter_expr
+                    n.b = body
+                    return p_add(mut p, move n)
+                }
+                if p_match(mut p, TokKind.Eq) {
+                    let _ = p_parse_assign(mut p)
+                }
+                p_eat_semi(mut p)
+            } else {
+                let nt = p_adv(mut p)
+                if p_kind(p) == TokKind.KwOf || p_kind(p) == TokKind.KwIn {
+                    p_adv(mut p)
+                    let iter_expr = p_parse_assign(mut p)
+                    p_match(mut p, TokKind.RParen)
+                    p.in_loop = p.in_loop + 1u32
+                    let body = p_parse_stmt(mut p)
+                    p.in_loop = p.in_loop - 1u32
+                    let end = p.ast.nodes[body.to_u64()].end
+                    let n = p_blank(NodeKind.ForOfStmt, kw.start, end)
+                    n.name_start = nt.start
+                    n.name_end = nt.start + nt.len
+                    n.a = iter_expr
+                    n.b = body
+                    return p_add(mut p, move n)
+                }
+                if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+                let vi = NONE_U32
+                if p_match(mut p, TokKind.Eq) {
+                    vi = p_parse_assign(mut p)
+                }
+                let vn = p_blank(NodeKind.VarDecl, vkw.start, p_cur(p).start)
+                vn.name_start = nt.start
+                vn.name_end = nt.start + nt.len
+                vn.c = vi
+                if vkw.kind == TokKind.KwConst { vn.flags = FLAG_CONST }
+                else if vkw.kind == TokKind.KwLet { vn.flags = FLAG_LET }
+                init = p_add(mut p, move vn)
+                p_eat_semi(mut p)
             }
-            if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
-            let vi = NONE_U32
-            if p_match(mut p, TokKind.Eq) {
-                vi = p_parse_assign(mut p)
-            }
-            let vn = p_blank(NodeKind.VarDecl, vkw.start, p_cur(p).start)
-            vn.name_start = nt.start
-            vn.name_end = nt.start + nt.len
-            vn.c = vi
-            if vkw.kind == TokKind.KwConst { vn.flags = FLAG_CONST }
-            else if vkw.kind == TokKind.KwLet { vn.flags = FLAG_LET }
-            init = p_add(mut p, move vn)
-            p_eat_semi(mut p)
         } else if p_kind(p) != TokKind.Semi {
             init = p_parse_assign(mut p)
             p_eat_semi(mut p)

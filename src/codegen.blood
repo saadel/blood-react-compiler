@@ -52,6 +52,7 @@ pub struct FnScopesDump {
     name: str,
     hook_violation: bool,
     violation_reason: str,
+    ssa_valid: bool,
     cache_size: u32,
     scopes: Vec<ScopeDump>,
 }
@@ -82,6 +83,8 @@ pub fn violation_reason(code: u8) -> str {
         2u8 => "hook called inside a loop",
         3u8 => "hook called inside a nested function",
         4u8 => "hook called inside a logical expression",
+        5u8 => "cannot mutate props, state, or hook arguments",
+        6u8 => "unsupported eval call",
         _ => "",
     }
 }
@@ -258,6 +261,7 @@ pub fn dump_scopes_json(src: str, compiled: Vec<CompiledFn>) -> str {
             name: cf.name.clone(),
             hook_violation: cf.hook_violation,
             violation_reason: violation_reason(hir.violation_code),
+            ssa_valid: verify_ssa(hir),
             cache_size: cf.cache_size,
             scopes: move scs,
         })
@@ -288,11 +292,24 @@ fn emit_ts_stripped_slice(src: str, start: u32, end: u32, mut out: std.bytes.Byt
     let ti: u64 = 0u64
     let n = toks.len()
     let last_end: u64 = 0u64
+    let ternary_depth: u32 = 0u32
 
     while ti < n && toks[ti].kind != TokKind.Eof {
         let tok = toks[ti]
         let ts = tok.start.to_u64()
         let te = ts + tok.len.to_u64()
+
+        if tok.kind == TokKind.Question {
+            ternary_depth = ternary_depth + 1u32
+        } else if tok.kind == TokKind.Colon && ternary_depth > 0u32 {
+            ternary_depth = ternary_depth - 1u32
+            if te > last_end {
+                out.push_bytes(b[last_end..te])
+                last_end = te
+            }
+            ti = ti + 1u64
+            continue
+        }
 
         // Strip `as Type`
         if tok.kind == TokKind.KwAs {
@@ -348,7 +365,7 @@ fn emit_ts_stripped_slice(src: str, start: u32, end: u32, mut out: std.bytes.Byt
         // Strip TS parameter type annotation `: Type` inside parameter list / top-level typed fn
         if tok.kind == TokKind.Colon && ti > 0u64 {
             let prev = toks[ti - 1u64].kind
-            if prev == TokKind.RParen && ti + 1u64 < n {
+            if prev == TokKind.RParen && ternary_depth == 0u32 && ti + 1u64 < n {
                 // Return type annotation before `=>` or `{`
                 if ts > last_end { out.push_bytes(b[last_end..ts]) }
                 ti = ti + 1u64
@@ -440,6 +457,7 @@ fn emit_ts_stripped_slice(src: str, start: u32, end: u32, mut out: std.bytes.Byt
 
 struct Emitter {
     src: view str,
+    ast: view Ast,
     hir: view HirFn,
     // Places that have been materialized as JS variables (params, locals, scope decls)
     materialized: Set<u32>,
@@ -886,37 +904,82 @@ fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, d
     out.push_str(") {\n")
 
     // Body of cache miss branch: emit decl instructions and any named locals inside scope
-    let blk_instrs = em.hir.blocks[sc.block_id.to_u64()].instrs.clone()
-    let idx = sc.start_idx
-    while idx <= sc.end_idx {
-        let iid = blk_instrs[idx.to_u64()]
-        let ins = em.hir.instrs[iid.to_u64()]
-        let is_decl = false
-        let k: u32 = 0u32
-        while k < sc.decls_len {
-            if em.hir.scope_decls[(sc.decls_start + k).to_u64()] == ins.lvalue {
-                is_decl = true
-                break
-            }
-            k = k + 1u32
-        }
-        if is_decl {
-            // Assign directly into pre-declared variable (avoid shadowing with `const`)
-            let nm = em_place_name(mut em, ins.lvalue)
-            emit_indent(mut out, depth + 1u32)
-            out.push_str(nm)
-            out.push_str(" = ")
+    if sc.loop_id != NONE_U32 && sc.loop_id.to_u64() < em.hir.loops.len() {
+        let lr = em.hir.loops[sc.loop_id.to_u64()]
+        let blk_instrs = em.hir.blocks[sc.block_id.to_u64()].instrs.clone()
+        let acc_stop = lr.init_instr_start
+        let idx = sc.start_idx
+        while idx < acc_stop && idx.to_u64() < blk_instrs.len() {
+            let iid = blk_instrs[idx.to_u64()]
+            let ins = em.hir.instrs[iid.to_u64()]
             if ins.kind == InstrKind.StoreLocal {
+                let nm = em_place_name(mut em, ins.lvalue)
+                let is_decl = false
+                let k: u32 = 0u32
+                while k < sc.decls_len {
+                    let dp = em.hir.scope_decls[(sc.decls_start + k).to_u64()]
+                    if em.hir.places[dp.to_u64()].ident_id == em.hir.places[ins.lvalue.to_u64()].ident_id {
+                        is_decl = true
+                        break
+                    }
+                    k = k + 1u32
+                }
+                emit_indent(mut out, depth + 1u32)
+                if !is_decl {
+                    let kw = if (ins.flags & HF_CONST) != 0u32 { "const " } else { "let " }
+                    out.push_str(kw)
+                }
+                out.push_str(nm)
+                out.push_str(" = ")
                 em_emit_place(mut em, ins.op2, mut out, depth + 1u32)
-            } else {
-                em_emit_instr_expr(mut em, iid, mut out, depth + 1u32)
+                out.push_str(";\n")
+                em.materialized.insert(ins.lvalue)
             }
-            out.push_str(";\n")
-            em.materialized.insert(ins.lvalue)
-        } else if ins.kind == InstrKind.StoreLocal || ins.kind == InstrKind.DestructureProp {
-            em_emit_single_instr_stmt(mut em, iid, true, mut out, depth + 1u32)
+            idx = idx + 1u32
         }
-        idx = idx + 1u32
+        let ln = em.ast.nodes[lr.ast_node.to_u64()]
+        emit_indent(mut out, depth + 1u32)
+        emit_ts_stripped_slice(em.src, ln.start, ln.end, mut out)
+        out.push_byte(10u8)
+        // Mark all decl places materialized
+        let mk: u32 = 0u32
+        while mk < sc.decls_len {
+            em.materialized.insert(em.hir.scope_decls[(sc.decls_start + mk).to_u64()])
+            mk = mk + 1u32
+        }
+    } else {
+        let blk_instrs = em.hir.blocks[sc.block_id.to_u64()].instrs.clone()
+        let idx = sc.start_idx
+        while idx <= sc.end_idx {
+            let iid = blk_instrs[idx.to_u64()]
+            let ins = em.hir.instrs[iid.to_u64()]
+            let is_decl = false
+            let k: u32 = 0u32
+            while k < sc.decls_len {
+                if em.hir.scope_decls[(sc.decls_start + k).to_u64()] == ins.lvalue {
+                    is_decl = true
+                    break
+                }
+                k = k + 1u32
+            }
+            if is_decl {
+                // Assign directly into pre-declared variable (avoid shadowing with `const`)
+                let nm = em_place_name(mut em, ins.lvalue)
+                emit_indent(mut out, depth + 1u32)
+                out.push_str(nm)
+                out.push_str(" = ")
+                if ins.kind == InstrKind.StoreLocal {
+                    em_emit_place(mut em, ins.op2, mut out, depth + 1u32)
+                } else {
+                    em_emit_instr_expr(mut em, iid, mut out, depth + 1u32)
+                }
+                out.push_str(";\n")
+                em.materialized.insert(ins.lvalue)
+            } else if ins.kind == InstrKind.StoreLocal || ins.kind == InstrKind.DestructureProp {
+                em_emit_single_instr_stmt(mut em, iid, true, mut out, depth + 1u32)
+            }
+            idx = idx + 1u32
+        }
     }
 
     // Store deps & decls into cache slots
@@ -960,6 +1023,15 @@ fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, d
     out.push_str("}\n")
 }
 
+fn em_find_loop_at_preheader(hir: HirFn, bid: u32) -> Option<LoopRegion> {
+    for lr in hir.loops {
+        if lr.parent_loop == NONE_U32 && lr.preheader_bb == bid {
+            return .Some(lr)
+        }
+    }
+    .None
+}
+
 fn em_emit_block_cfg(
     mut em: Emitter,
     bid: u32,
@@ -972,12 +1044,25 @@ fn em_emit_block_cfg(
     if visited[bid.to_u64()] { return }
     visited[bid.to_u64()] = true
 
+    let loop_at = em_find_loop_at_preheader(em.hir, bid)
+    let emitted_loop_scope = false
+
     let instrs = em.hir.blocks[bid.to_u64()].instrs.clone()
     let idx: u32 = 0u32
     while idx.to_u64() < instrs.len() {
+        // Skip for-loop init instructions (emitted inside the `for (...)` header itself)
+        if loop_at is .Some(lr) {
+            if idx >= lr.init_instr_start && idx < lr.init_instr_end {
+                idx = idx + 1u32
+                continue
+            }
+        }
         match em_find_scope_at(em.hir, bid, idx) {
             .Some(sc) => {
                 em_emit_scope(mut em, sc, mut out, depth)
+                if sc.loop_id != NONE_U32 {
+                    emitted_loop_scope = true
+                }
                 idx = sc.end_idx + 1u32
             }
             .None => {
@@ -986,6 +1071,19 @@ fn em_emit_block_cfg(
                 idx = idx + 1u32
             }
         }
+    }
+
+    if loop_at is .Some(lr) {
+        if !emitted_loop_scope {
+            let ln = em.ast.nodes[lr.ast_node.to_u64()]
+            emit_indent(mut out, depth)
+            emit_ts_stripped_slice(em.src, ln.start, ln.end, mut out)
+            out.push_byte(10u8)
+        }
+        if lr.exit_bb != stop_at {
+            em_emit_block_cfg(mut em, lr.exit_bb, stop_at, mut visited, mut out, depth)
+        }
+        return
     }
 
     let term = em.hir.blocks[bid.to_u64()].term
@@ -1026,20 +1124,6 @@ fn em_emit_block_cfg(
         }
         TermKind.Unreachable => {}
     }
-}
-
-fn em_has_loop(hir: HirFn) -> bool {
-    let b: u64 = 0u64
-    while b < hir.blocks.len() {
-        let t = hir.blocks[b].term
-        if t.kind == TermKind.Goto && t.target != NONE_U32 && t.target.to_u64() <= b { return true }
-        if t.kind == TermKind.Branch {
-            if t.target != NONE_U32 && t.target.to_u64() <= b { return true }
-            if t.alternate != NONE_U32 && t.alternate.to_u64() <= b { return true }
-        }
-        b = b + 1u64
-    }
-    false
 }
 
 fn emit_fn_signature_params(src: str, ast: Ast, fi: FnInfo, mut out: std.bytes.Bytes) {
@@ -1110,8 +1194,8 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
         return
     }
 
-    // If not a component/hook or has zero reactive scopes or contains loops, emit clean TS-stripped source.
-    if (!hir.is_component && !hir.is_hook) || hir.cache_size == 0u32 || em_has_loop(hir) {
+    // If not a component/hook or has zero reactive scopes, emit clean TS-stripped source.
+    if (!hir.is_component && !hir.is_hook) || hir.cache_size == 0u32 {
         emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
         out.push_byte(10u8)
         return
@@ -1141,6 +1225,7 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
 
     let em = Emitter {
         src,
+        ast: ast,
         hir: hir,
         materialized: Set.new<u32>(),
         temp_names: Map.new<u32, str>(),
@@ -1184,7 +1269,7 @@ pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOut
         infer_reactive_scopes(mut hir)
         if hir.hook_violation {
             bailouts = bailouts + 1u32
-        } else if (hir.is_component || hir.is_hook) && hir.cache_size > 0u32 && !em_has_loop(hir) {
+        } else if (hir.is_component || hir.is_hook) && hir.cache_size > 0u32 {
             need_runtime = true
             total_slots = total_slots + hir.cache_size
             total_scopes = total_scopes + hir.scopes.len().to_u32()

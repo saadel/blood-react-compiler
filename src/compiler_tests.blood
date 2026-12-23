@@ -82,6 +82,109 @@ test "codegen: bailout preserves component with comment" {
     assert res.scopes_json.contains("\"hook_violation\":true")
 }
 
+test "useMemo and useCallback unwrapping and safety fallbacks" {
+    let um_src = "import { useMemo } from \"react\";\nexport function FilteredSum({ items, factor }) { const total = useMemo(() => items.length * factor, [items, factor]); return <div>Total: {total}</div>; }"
+    let um_res = compile_source(um_src, false, false)
+    assert !um_res.code.contains("useMemo(")
+    assert um_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(um_res.code)
+
+    let um_blk = "export function BlockMemo({ items, factor }) { const total = useMemo(() => { const n = items.length; return n * factor; }, [items, factor]); return <div>{total}</div>; }"
+    let um_blk_res = compile_source(um_blk, false, false)
+    assert !um_blk_res.code.contains("useMemo(")
+    assert um_blk_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(um_blk_res.code)
+
+    let r_um = "export function ReactMemo({ a, b }) { const obj = React.useMemo(() => ({ a, b }), [a, b]); return <div style={obj} />; }"
+    let r_um_res = compile_source(r_um, false, false)
+    assert !r_um_res.code.contains("React.useMemo(")
+    assert r_um_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(r_um_res.code)
+
+    let uc_src = "import { useCallback } from \"react\";\nexport function SaveButton({ onSave, payload }) { const submit = useCallback(() => onSave(payload), [onSave, payload]); return <button onClick={submit}>Save</button>; }"
+    let uc_res = compile_source(uc_src, false, false)
+    assert !uc_res.code.contains("useCallback(")
+    assert uc_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(uc_res.code)
+
+    let r_uc = "export function ReactCb({ fn, id }) { const click = React.useCallback(() => fn(id), [fn, id]); return <button onClick={click} />; }"
+    let r_uc_res = compile_source(r_uc, false, false)
+    assert !r_uc_res.code.contains("React.useCallback(")
+    assert r_uc_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(r_uc_res.code)
+
+    // Safety fallbacks: omitted deps or multi-return / control-flow body stay wrapped
+    let um_nodeps = "export function NoDeps({ x }) { const v = useMemo(() => x * 2); return <div>{v}</div>; }"
+    let um_nodeps_res = compile_source(um_nodeps, false, false)
+    assert um_nodeps_res.code.contains("useMemo(")
+    assert verify_cache_slots(um_nodeps_res.code)
+
+    let um_multi = "export function Multi({ x }) { const v = useMemo(() => { if (x > 0) { return x; } return 0; }, [x]); return <div>{v}</div>; }"
+    let um_multi_res = compile_source(um_multi, false, false)
+    assert um_multi_res.code.contains("useMemo(")
+    assert verify_cache_slots(um_multi_res.code)
+
+    let uc_nodeps = "export function CbNoDeps({ fn }) { const cb = useCallback(() => fn()); return <button onClick={cb} />; }"
+    let uc_nodeps_res = compile_source(uc_nodeps, false, false)
+    assert uc_nodeps_res.code.contains("useCallback(")
+    assert verify_cache_slots(uc_nodeps_res.code)
+}
+
+test "loops: for, for..of, while, and nested loop + accumulator lift into reactive scope" {
+    let for_src = "export function SumLoop({ nums }) {\n  let total = 0;\n  for (let i = 0; i < nums.length; i++) {\n    total = total + nums[i];\n  }\n  return <span>{total}</span>;\n}"
+    let for_ast = parse(for_src, lex_all(for_src))
+    let for_hir = lower_fn(for_src, for_ast, 0u32)
+    assert for_hir.loops.len() == 1u64
+    to_ssa(mut for_hir)
+    assert verify_ssa(for_hir)
+    infer_reactive_scopes(mut for_hir)
+    assert for_hir.scopes.len() >= 1u64
+    let for_res = compile_source(for_src, false, false)
+    assert for_res.code.contains("const $ = _c(")
+    assert for_res.code.contains("for (let i = 0;")
+    assert verify_cache_slots(for_res.code)
+
+    let forof_src = "export function ListOf({ items }) {\n  const out = [];\n  for (const item of items) {\n    out.push(<li key={item.id}>{item.name}</li>);\n  }\n  return <ul>{out}</ul>;\n}"
+    let forof_ast = parse(forof_src, lex_all(forof_src))
+    let forof_hir = lower_fn(forof_src, forof_ast, 0u32)
+    assert forof_hir.loops.len() == 1u64
+    to_ssa(mut forof_hir)
+    assert verify_ssa(forof_hir)
+    infer_reactive_scopes(mut forof_hir)
+    let forof_res = compile_source(forof_src, false, false)
+    assert forof_res.code.contains("const $ = _c(")
+    assert forof_res.code.contains("for (const item of items)")
+    assert verify_cache_slots(forof_res.code)
+
+    let nested_src = "export function Grid({ rows, cols }) {\n  const cells = [];\n  for (let r = 0; r < rows.length; r++) {\n    for (let c = 0; c < cols.length; c++) {\n      cells.push(<span key={r}>{rows[r]}{cols[c]}</span>);\n    }\n  }\n  return <div>{cells}</div>;\n}"
+    let nested_ast = parse(nested_src, lex_all(nested_src))
+    let nested_hir = lower_fn(nested_src, nested_ast, 0u32)
+    assert nested_hir.loops.len() == 2u64
+    to_ssa(mut nested_hir)
+    assert verify_ssa(nested_hir)
+    infer_reactive_scopes(mut nested_hir)
+    // Inner loop must NOT get its own reactive scope; outer loop is lifted into one scope.
+    let loop_scopes = 0u32
+    for sc in nested_hir.scopes {
+        if sc.loop_id != NONE_U32 { loop_scopes = loop_scopes + 1u32 }
+        assert nested_hir.blocks[sc.block_id.to_u64()].loop_id == NONE_U32
+    }
+    assert loop_scopes == 1u32
+    let nested_res = compile_source(nested_src, false, false)
+    assert nested_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(nested_res.code)
+
+    let while_src = "export function CountUp({ n }) {\n  let sum = 0;\n  let i = 0;\n  while (i < n) {\n    sum = sum + i;\n    i = i + 1;\n  }\n  return <div>{sum}</div>;\n}"
+    let while_ast = parse(while_src, lex_all(while_src))
+    let while_hir = lower_fn(while_src, while_ast, 0u32)
+    assert while_hir.loops.len() == 1u64
+    to_ssa(mut while_hir)
+    assert verify_ssa(while_hir)
+    let while_res = compile_source(while_src, false, false)
+    assert while_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(while_res.code)
+}
+
 test "memfs: batch compile_path_to_fs is deterministic and isolated" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/in/nested")?
