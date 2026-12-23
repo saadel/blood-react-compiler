@@ -4,6 +4,6 @@ Package {
         Dep { name: "brc", source: .Path { path: ".." } }
     ]
     ffi: Ffi {
-        symbols: ["brc_compile", "brc_dump_hir", "brc_dump_scopes"]
+        symbols: ["brc_compile", "brc_dump_hir", "brc_dump_scopes", "brc_highlight"]
     }
 }

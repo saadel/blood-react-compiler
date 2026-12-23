@@ -38,3 +38,11 @@ pub fn brc_dump_scopes(input: [u8], mut out: [u8]) -> i32 {
     let res = brc.compile_source(src, false, true)
     copy_to_out(res.scopes_json, mut out)
 }
+
+/// Tokenizes source bytes with Blood's lexer and writes `start,len,cls\n` highlight spans into `out`.
+@export("brc_highlight")
+pub fn brc_highlight(input: [u8], mut out: [u8]) -> i32 {
+    let src = std.text.from_utf8_slice(input) ?? { return -1i32 }
+    let spans = brc.highlight_spans(src)
+    copy_to_out(spans, mut out)
+}

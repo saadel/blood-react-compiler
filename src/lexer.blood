@@ -387,3 +387,98 @@ pub fn is_jsx_component_tag(tag: view str) -> bool {
     }
     false
 }
+
+/// Emits compact syntax-highlight spans (`start,len,class\n`) using the Blood lexer.
+/// Class codes: k=keyword, s=string, n=number, m=comment, h=hook, c=component,
+/// d=cache slot (`$`/`_c`), o=operator.
+pub fn highlight_spans(src: str) -> str {
+    let bytes: [u8] = src
+    let n = bytes.len()
+    let out = std.bytes.Bytes.with_capacity(n + 64u64)
+
+    // First emit comment spans directly from bytes (since lex_all skips comments).
+    let pos: u64 = 0u64
+    while pos < n {
+        let b = bytes[pos]
+        if b == 34u8 || b == 39u8 {
+            let q = b
+            pos = pos + 1u64
+            while pos < n && bytes[pos] != q {
+                if bytes[pos] == 92u8 && pos + 1u64 < n { pos = pos + 2u64 }
+                else { pos = pos + 1u64 }
+            }
+            if pos < n { pos = pos + 1u64 }
+        } else if b == 47u8 && pos + 1u64 < n && bytes[pos + 1u64] == 47u8 {
+            let start = pos
+            pos = pos + 2u64
+            while pos < n && bytes[pos] != 10u8 { pos = pos + 1u64 }
+            out.push_u64(start)
+            out.push_byte(44u8)
+            out.push_u64(pos - start)
+            out.push_str(",m\n")
+        } else if b == 47u8 && pos + 1u64 < n && bytes[pos + 1u64] == 42u8 {
+            let start = pos
+            pos = pos + 2u64
+            while pos + 1u64 < n && !(bytes[pos] == 42u8 && bytes[pos + 1u64] == 47u8) {
+                pos = pos + 1u64
+            }
+            if pos + 1u64 < n { pos = pos + 2u64 } else { pos = n }
+            out.push_u64(start)
+            out.push_byte(44u8)
+            out.push_u64(pos - start)
+            out.push_str(",m\n")
+        } else {
+            pos = pos + 1u64
+        }
+    }
+
+    let toks = lex_all(src)
+    for tok in toks {
+        let k = tok.kind
+        if k == TokKind.Eof || tok.len == 0u32 { continue }
+        let cls: u8 = 0u8
+        match k {
+            TokKind.Str | TokKind.Template => { cls = 115u8 } // 's'
+            TokKind.Num => { cls = 110u8 }                    // 'n'
+            TokKind.Ident => {
+                let txt: view str = token_text(src, tok)
+                if txt == "$" || txt == "_c" { cls = 100u8 }  // 'd'
+                else if is_hook_name(txt) { cls = 104u8 }     // 'h'
+                else if is_component_name(txt) { cls = 99u8 } // 'c'
+            }
+            TokKind.KwImport | TokKind.KwExport | TokKind.KwDefault | TokKind.KwFrom
+            | TokKind.KwAs | TokKind.KwFunction | TokKind.KwReturn | TokKind.KwConst
+            | TokKind.KwLet | TokKind.KwVar | TokKind.KwIf | TokKind.KwElse
+            | TokKind.KwFor | TokKind.KwOf | TokKind.KwIn | TokKind.KwWhile
+            | TokKind.KwDo | TokKind.KwSwitch | TokKind.KwCase | TokKind.KwBreak
+            | TokKind.KwContinue | TokKind.KwTrue | TokKind.KwFalse | TokKind.KwNull
+            | TokKind.KwUndefined | TokKind.KwType | TokKind.KwInterface | TokKind.KwNew
+            | TokKind.KwTypeof | TokKind.KwVoid | TokKind.KwAsync | TokKind.KwAwait
+            | TokKind.KwReadonly | TokKind.KwExtends | TokKind.KwImplements => {
+                cls = 107u8 // 'k'
+            }
+            TokKind.Arrow | TokKind.Eq | TokKind.EqEq | TokKind.EqEqEq
+            | TokKind.Bang | TokKind.BangEq | TokKind.BangEqEq
+            | TokKind.Lt | TokKind.LtEq | TokKind.Gt | TokKind.GtEq
+            | TokKind.Plus | TokKind.PlusPlus | TokKind.PlusEq
+            | TokKind.Minus | TokKind.MinusMinus | TokKind.MinusEq
+            | TokKind.Star | TokKind.StarEq | TokKind.Slash | TokKind.SlashEq
+            | TokKind.Percent | TokKind.Amp | TokKind.AmpAmp
+            | TokKind.Pipe | TokKind.PipePipe | TokKind.Nullish
+            | TokKind.Question | TokKind.QuestionDot | TokKind.Spread
+            | TokKind.SlashGt | TokKind.LtSlash => {
+                cls = 111u8 // 'o'
+            }
+            _ => {}
+        }
+        if cls != 0u8 {
+            out.push_u64(tok.start.to_u64())
+            out.push_byte(44u8)
+            out.push_u64(tok.len.to_u64())
+            out.push_byte(44u8)
+            out.push_byte(cls)
+            out.push_byte(10u8)
+        }
+    }
+    out.to_str() ?? ""
+}

@@ -160,8 +160,48 @@
       white-space: pre;
     }
     textarea { resize: none; }
+    .editor-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .editor-wrap pre,
+    .editor-wrap textarea {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 14px;
+      border: 0;
+      outline: 0;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      tab-size: 2;
+      white-space: pre;
+      overflow: auto;
+    }
+    .editor-wrap pre { pointer-events: none; }
+    .editor-wrap textarea {
+      background: transparent;
+      color: transparent;
+      caret-color: var(--text);
+    }
+    .editor-wrap textarea::selection {
+      background: rgba(224, 82, 82, 0.28);
+    }
+    .tk-k { color: #c792ea; }
+    .tk-s { color: #9ccc65; }
+    .tk-n { color: #f78c6c; }
+    .tk-m { color: #5f6980; font-style: italic; }
+    .tk-h { color: #82aaff; }
+    .tk-c { color: #ffcb6b; }
+    .tk-d { color: #ff6b6b; font-weight: 600; }
+    .tk-o { color: #89ddff; }
     .ir-out { color: #c7d1e8; }
-    .js-out { color: #d6e9d5; }
+    .js-out { color: #e6e9ef; }
     .err-out { color: #ff8e8e; }
     footer {
       padding: 6px 16px;
@@ -184,7 +224,7 @@
   <header>
     <div class="brand">
       <h1>brc</h1>
-      <span class="tag">Pure-Blood React Compiler · 236 KB WASM (80 KB gzipped) · 0 imports</span>
+      <span class="tag">Pure-Blood React Compiler · 260 KB WASM (~90 KB gz) · 0 imports · 96/100 parity</span>
     </div>
     <div class="controls">
       <select id="preset" aria-label="Example component"></select>
@@ -202,7 +242,10 @@
         <span>TSX / JSX Input</span>
         <span id="in-bytes">0 B</span>
       </div>
-      <textarea id="input" spellcheck="false" aria-label="TSX or JSX input"></textarea>
+      <div class="editor-wrap">
+        <pre id="input-hl" aria-hidden="true"></pre>
+        <textarea id="input" spellcheck="false" aria-label="TSX or JSX input"></textarea>
+      </div>
     </section>
 
     <section class="pane">
@@ -226,8 +269,8 @@
   </main>
 
   <footer>
-    <span>Compiled client-side in WebAssembly (zero server calls, zero unsafe, zero FFI).</span>
-    <span>Runs scoped v1 pipeline: Lex → Parse → HIR → SSA → Reactive Scopes → Codegen</span>
+    <span>Syntax highlighting & compilation both run client-side in Blood WASM (zero unsafe, zero FFI, zero deps).</span>
+    <span>Pipeline: Lex → Parse → HIR → SSA → Reactive Scopes → Codegen</span>
   </footer>
 
   <script>
@@ -254,6 +297,20 @@ export function ProfileCard({ first, last, accent, onSelect }: CardProps): JSX.E
       {fullName} ({clicks})
     </button>
   );
+}`,
+      "useMemo & useCallback unwrapping": `import { useMemo, useCallback } from "react";
+
+export function FilteredActions({ items, factor, onSave }) {
+  const total = useMemo(() => items.length * factor, [items, factor]);
+  const save = useCallback(() => onSave(total), [onSave, total]);
+  return <button onClick={save}>Save ({total})</button>;
+}`,
+      "Loop memoization (for + accumulator)": `export function ItemList({ items }) {
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    out.push(<li key={i}>{items[i]}</li>);
+  }
+  return <ul>{out}</ul>;
 }`,
       "Static JSX (sentinel memoization)": `export function Banner() {
   return <header className="banner">Welcome to Blood</header>;
@@ -299,6 +356,7 @@ export function Broken({ flag }) {
     };
 
     const $input = document.getElementById("input");
+    const $inputHl = document.getElementById("input-hl");
     const $ir = document.getElementById("ir");
     const $output = document.getElementById("output");
     const $preset = document.getElementById("preset");
@@ -346,10 +404,53 @@ export function Broken({ flag }) {
       }
     }
 
+    function escapeHtml(s) {
+      return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderHighlighted(target, text) {
+      if (!wasm || !wasm.brc_highlight) {
+        target.textContent = text;
+        return;
+      }
+      const bytes = enc.encode(text);
+      const raw = callWasm(wasm.brc_highlight, text);
+      if (!raw) {
+        target.textContent = text;
+        return;
+      }
+      const spans = [];
+      for (const line of raw.split("\n")) {
+        if (!line) continue;
+        const p1 = line.indexOf(",");
+        const p2 = line.indexOf(",", p1 + 1);
+        const start = +line.slice(0, p1);
+        const len = +line.slice(p1 + 1, p2);
+        const cls = line.slice(p2 + 1);
+        if (len > 0 && start + len <= bytes.length) spans.push([start, start + len, cls]);
+      }
+      spans.sort((a, b) => a[0] - b[0]);
+      let html = "";
+      let cursor = 0;
+      for (const [s, e, cls] of spans) {
+        if (s < cursor) continue;
+        if (s > cursor) html += escapeHtml(dec.decode(bytes.subarray(cursor, s)));
+        html += `<span class="tk-${cls}">${escapeHtml(dec.decode(bytes.subarray(s, e)))}</span>`;
+        cursor = e;
+      }
+      if (cursor < bytes.length) html += escapeHtml(dec.decode(bytes.subarray(cursor)));
+      // Keep trailing newline height in sync with textarea
+      if (text.endsWith("\n")) html += " ";
+      target.innerHTML = html;
+    }
+
     function run() {
       if (!wasm) return;
       const src = $input.value;
       $inBytes.textContent = src.length + " B";
+      renderHighlighted($inputHl, src);
+      $inputHl.scrollTop = $input.scrollTop;
+      $inputHl.scrollLeft = $input.scrollLeft;
       try {
         const t0 = performance.now();
         const code = callWasm(wasm.brc_compile, src);
@@ -357,13 +458,13 @@ export function Broken({ flag }) {
         const elapsed = performance.now() - t0;
 
         $output.className = "js-out";
-        $output.textContent = code;
+        renderHighlighted($output, code);
         $outBytes.textContent = code.length + " B";
         $timing.textContent = elapsed < 1 ? (elapsed * 1000).toFixed(0) + " µs" : elapsed.toFixed(2) + " ms";
 
         try {
           const parsed = JSON.parse(rawIr);
-          $ir.textContent = JSON.stringify(parsed, null, 2);
+          renderHighlighted($ir, JSON.stringify(parsed, null, 2));
           if (Array.isArray(parsed)) {
             const slots = parsed.reduce((a, f) => a + (f.cache_size || 0), 0);
             const scopes = parsed.reduce((a, f) => a + (f.scopes ? f.scopes.length : 0), 0);
@@ -387,6 +488,10 @@ export function Broken({ flag }) {
       run();
     });
     $input.addEventListener("input", run);
+    $input.addEventListener("scroll", () => {
+      $inputHl.scrollTop = $input.scrollTop;
+      $inputHl.scrollLeft = $input.scrollLeft;
+    });
     $tabScopes.addEventListener("click", () => {
       irMode = "scopes";
       $tabScopes.classList.add("active");
