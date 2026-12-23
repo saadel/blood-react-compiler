@@ -402,7 +402,8 @@ export function Broken({ flag }) {
 
     (async () => {
       try {
-        const res = await fetch("./brc.wasm");
+        const wasmUrl = location.pathname.endsWith("/") ? "./brc.wasm" : `${location.pathname}/brc.wasm`;
+        const res = await fetch(wasmUrl);
         const bytes = await res.arrayBuffer();
         const { instance } = await WebAssembly.instantiate(bytes, {});
         wasm = instance.exports;
