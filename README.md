@@ -2,7 +2,7 @@
 
 A pure-Blood vertical slice of the React Compiler (auto-memoizing TSX/JSX compiler), built with zero `unsafe` and zero C/FFI dependencies in the core compiler.
 
-Compiles to a **942 KB native binary** and a **251 KB WebAssembly module (86 KB gzipped, zero host imports)** with a live 3-pane browser playground (`playground/index.html`).
+Compiles to a **942 KB native binary** and a **257 KB WebAssembly module (88 KB gzipped, zero host imports)** with a live 3-pane browser playground (`playground/index.html`) and a zero-dependency Vite plugin (`vite-plugin-brc/`).
 
 ## Before / After
 
@@ -59,12 +59,12 @@ All measurements on the same Apple Silicon macOS machine, 3 runs each (median sh
 |---|---|---:|---:|---:|---:|---:|
 | **`babel-plugin-react-compiler`** (Node v22.19.0) | Full React Compiler (Babel AST + HIR/SSA + full optimization + codegen) | **5,523.6** | 9.206 | 108.6 files/s (0.22 MB/s) | 322.5 MiB | 15 MB `node_modules` (6.9 MB plugin) |
 | **`oxc-transform-react`** (Rust 1.99.1, `--release`, LTO thin) | `oxc_transformer` TS + React JSX transform (**no auto-memoization**) | **20.3** | 0.034 | 29,609 files/s (59.6 MB/s) | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.19, `--release`) | Scoped auto-memoizing TSX/JSX compiler (parse + HIR/SSA + scopes + codegen) | **22.3** | 0.037 | 26,956 files/s (54.3 MB/s) | 5.0 MiB | **942 KB** binary / **86 KB gz** WASM |
+| **`brc`** (Blood 0.0.19, `--release`) | Scoped auto-memoizing TSX/JSX compiler (parse + HIR/SSA + scopes + codegen) | **23.7** | 0.040 | 25,316 files/s (51.0 MB/s) | 5.0 MiB | **942 KB** binary / **88 KB gz** WASM |
 
 Raw 3-run totals (ms):
 - `babel-plugin-react-compiler`: `5523.6`, `5528.1`, `5509.3` (600 ok, 0 errors, 400 memoized)
 - `oxc-transform-react`: `33.2`, `20.3`, `18.5` (600 ok, 0 errors)
-- `brc`: `22.4`, `22.2`, `22.3` (600 ok, 2,600 scopes, 22,400 cache slots, 0 bailouts — down from 3,000 scopes / 23,600 slots in v0.1 after `useMemo`/`useCallback` unwrapping)
+- `brc`: `23.7`, `22.6`, `24.0` (600 ok, 2,600 scopes, 22,400 cache slots, 0 bailouts — down from 3,000 scopes / 23,600 slots in v0.1 after `useMemo`/`useCallback` unwrapping)
 
 Notes for apples-to-apples fairness:
 - `babel-plugin-react-compiler` runs the full production React Compiler (broader language coverage, deeper alias/effect analysis, full JS/TS spec compliance).
@@ -125,27 +125,39 @@ Flat `u32`-indexed arena storage throughout (`Vec` pools, no recursive heap poin
 
 All 26 fixtures pass `verify_ssa` and `verify_cache_slots` (every emitted `$[i]` strictly `< N` in `_c(N)`).
 
-## Official React Compiler Parity Scorecard (v0.2)
+## Official React Compiler Parity Scorecard (v0.3)
 
 Tested against **100 real fixtures** fetched from `facebook/react` (`compiler/packages/babel-plugin-react-compiler/src/__tests__/fixtures/compiler/`) via [`scripts/fetch_official_fixtures.py`](scripts/fetch_official_fixtures.py) and graded by [`scripts/run_parity.py`](scripts/run_parity.py). Full per-fixture breakdown in [`parity_results.md`](parity_results.md).
 
 | Check | Passing | Total | Rate |
 |---|---:|---:|---:|
-| **All 4 checks** | **58** | 100 | 58.0% |
-| 1. Decision parity (`## Error` vs `## Code`) | **92** | 100 | 92.0% |
+| **All 4 checks** | **96** | 100 | 96.0% |
+| 1. Decision parity (`## Error` vs `## Code`) | **100** | 100 | 100.0% |
 | 2. Valid JS/JSX (TypeScript parser) | **100** | 100 | 100.0% |
 | 3. IR invariants (`verify_ssa` + `verify_cache_slots`) | **100** | 100 | 100.0% |
-| 4. Memoization (`const $ = _c(N)` on non-bailouts) | **51** | 85 | 60.0% |
+| 4. Memoization parity (matches Meta's `_c(N)` decision) | **81** | 85 | 95.3% |
 
 | Bucket | All 4 | Decision | Valid JS | IR | Memo |
 |---|---:|---:|---:|---:|---:|
-| `core` | 7/30 | 30/30 | 30/30 | 30/30 | 7/30 |
-| `hooks` | 18/20 | 20/20 | 20/20 | 20/20 | 18/20 |
-| `control_flow` | 15/20 | 20/20 | 20/20 | 20/20 | 15/20 |
-| `alloc_scope` | 11/15 | 15/15 | 15/15 | 15/15 | 11/15 |
-| `bailout` | 7/15 | 7/15 | 15/15 | 15/15 | 15/15 |
+| `core` | 28/30 | 30/30 | 30/30 | 30/30 | 28/30 |
+| `hooks` | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
+| `control_flow` | 18/20 | 20/20 | 20/20 | 20/20 | 18/20 |
+| `alloc_scope` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
+| `bailout` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
 
-*(Many `MEMO` misses in `core` are lowercase non-component helper fixtures like `simple.js` or `trivial.js` that Meta's own compiler test suite compiles without `_c(N)`.)*
+*(Remaining 4 out-of-scope fixtures: `iife-inline-ternary.js` dead ternary with throwing IIFE, `obj-mutated-after-if-else.js` and `simple-alias.js` cross-branch alias cycles, and `try-catch.js` `try`/`catch` control flow.)*
+
+## Vite Plugin (`vite-plugin-brc`)
+
+Drop the freestanding 88 KB gzipped Blood WASM React Compiler straight into Vite — no Babel, no native binary:
+
+```js
+import brc from "./vite-plugin-brc/index.js";
+
+export default {
+  plugins: [brc()],
+};
+```
 
 ## Usage
 

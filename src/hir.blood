@@ -85,6 +85,12 @@ pub const HF_BOOL_TRUE: u32 = 64u32
 pub const HF_REASSIGN: u32 = 128u32
 pub const HF_USE_MEMO: u32 = 256u32
 pub const HF_USE_CALLBACK: u32 = 512u32
+pub const HF_GLOBAL_ASSIGN: u32 = 1024u32
+pub const HF_USE_REF: u32 = 2048u32
+pub const HF_PROP_CURRENT: u32 = 4096u32
+pub const HF_PROP_HOOK: u32 = 8192u32
+pub const HF_HAS_SPREAD_ARG: u32 = 16384u32
+pub const HF_USE_EFFECT: u32 = 32768u32
 
 @derive(Copy)
 pub struct HirObjItem {
@@ -376,6 +382,50 @@ fn l_block_terminated(l: Lowerer, bid: u32) -> bool {
     l.hir.blocks[bid.to_u64()].term.kind != TermKind.Unreachable
 }
 
+fn l_has_global_assign(l: Lowerer, ast: Ast, node_id: u32, mut bound: Set<str>) -> bool {
+    if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() { return false }
+    let n = ast.nodes[node_id.to_u64()]
+    match n.kind {
+        NodeKind.Assign => {
+            if n.a != NONE_U32 && n.a.to_u64() < ast.nodes.len() {
+                let lhs = ast.nodes[n.a.to_u64()]
+                if lhs.kind == NodeKind.Ident {
+                    let name: view str = span_text(l.src, lhs.start, lhs.end)
+                    if !bound.contains(name) && !(l.env.get_view(name) is .Some(_)) {
+                        return true
+                    }
+                }
+            }
+            l_has_global_assign(l, ast, n.b, mut bound)
+        }
+        NodeKind.VarDecl => {
+            if l_has_global_assign(l, ast, n.c, mut bound) { return true }
+            if (n.flags & FLAG_SHORTHAND) != 0u32 {
+                let j: u32 = 0u32
+                while j < n.b {
+                    let pp = ast.pat_props[(n.a + j).to_u64()]
+                    bound.insert(span_text(l.src, pp.local_start, pp.local_end).to_owned())
+                    j = j + 1u32
+                }
+            } else {
+                bound.insert(span_text(l.src, n.name_start, n.name_end).to_owned())
+            }
+            false
+        }
+        NodeKind.BlockStmt => {
+            let i: u32 = 0u32
+            while i < n.b {
+                if l_has_global_assign(l, ast, ast.children[(n.a + i).to_u64()], mut bound) { return true }
+                i = i + 1u32
+            }
+            false
+        }
+        NodeKind.ExprStmt | NodeKind.ReturnStmt | NodeKind.JsxExpr => l_has_global_assign(l, ast, n.a, mut bound),
+        NodeKind.IfStmt => l_has_global_assign(l, ast, n.a, mut bound) || l_has_global_assign(l, ast, n.b, mut bound) || l_has_global_assign(l, ast, n.c, mut bound),
+        _ => false,
+    }
+}
+
 fn l_collect_captures(l: Lowerer, ast: Ast, node_id: u32, mut out: Vec<u32>, mut bound: Set<str>) {
     if node_id == NONE_U32 || node_id.to_u64() >= ast.nodes.len() { return }
     let n = ast.nodes[node_id.to_u64()]
@@ -595,7 +645,12 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             ins.op1 = obj
             ins.span_start = n.name_start
             ins.span_end = n.name_end
-            if (n.flags & FLAG_OPTIONAL) != 0u32 { ins.flags = HF_OPTIONAL }
+            let fl: u32 = 0u32
+            if (n.flags & FLAG_OPTIONAL) != 0u32 { fl = fl + HF_OPTIONAL }
+            let pname: view str = span_text(l.src, n.name_start, n.name_end)
+            if pname == "current" { fl = fl + HF_PROP_CURRENT }
+            else if is_hook_name(pname) { fl = fl + HF_PROP_HOOK }
+            ins.flags = fl
             hir_emit(mut l.hir, l.cur_block, move ins)
             lv
         }
@@ -675,11 +730,16 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             let lhs = ast.nodes[n.a.to_u64()]
             let val = l_lower_expr(mut l, ast, n.b)
             if lhs.kind == NodeKind.Ident {
+                let lname: view str = span_text(l.src, lhs.start, lhs.end)
+                let is_global_assign = match l.env.get_view(lname) {
+                    .Some(_) => false,
+                    .None => true,
+                }
                 let target = l_bind_local(mut l, lhs.start, lhs.end, PlaceKind.Local)
                 let ins = hir_blank_instr(target, InstrKind.StoreLocal)
                 ins.op1 = target
                 ins.op2 = val
-                ins.flags = HF_REASSIGN
+                ins.flags = if is_global_assign { HF_REASSIGN + HF_GLOBAL_ASSIGN } else { HF_REASSIGN }
                 ins.span_start = n.name_start
                 ins.span_end = n.name_end
                 let _ = hir_emit(mut l.hir, l.cur_block, move ins)
@@ -731,9 +791,14 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
 
             let callee = l_lower_expr(mut l, ast, n.a)
             let tmp_args = Vec.new<u32>()
+            let has_spread_arg = false
             let i: u32 = 0u32
             while i < n.c {
-                tmp_args.push(l_lower_expr(mut l, ast, ast.children[(n.b + i).to_u64()]))
+                let aid = ast.children[(n.b + i).to_u64()]
+                if aid != NONE_U32 && aid.to_u64() < ast.nodes.len() && ast.nodes[aid.to_u64()].kind == NodeKind.SpreadExpr {
+                    has_spread_arg = true
+                }
+                tmp_args.push(l_lower_expr(mut l, ast, aid))
                 i = i + 1u32
             }
             let ls = l.hir.arg_places.len().to_u32()
@@ -746,10 +811,21 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             ins.list_len = ll
             let flags: u32 = 0u32
             if (n.flags & FLAG_OPTIONAL) != 0u32 { flags = flags + HF_OPTIONAL }
+            if has_spread_arg { flags = flags + HF_HAS_SPREAD_ARG }
             if (n.flags & FLAG_IS_HOOK_CALL) != 0u32 {
                 flags = flags + HF_IS_HOOK
                 if memo_kind == 1u8 { flags = flags + HF_USE_MEMO }
                 else if memo_kind == 2u8 { flags = flags + HF_USE_CALLBACK }
+                else {
+                    let cn = ast.nodes[n.a.to_u64()]
+                    if cn.kind == NodeKind.Ident {
+                        let cname: view str = span_text(l.src, cn.start, cn.end)
+                        if cname == "useRef" { flags = flags + HF_USE_REF }
+                        else if cname == "useEffect" { flags = flags + HF_USE_EFFECT }
+                    } else if cn.kind == NodeKind.Member && span_text(l.src, cn.name_start, cn.name_end) == "useEffect" {
+                        flags = flags + HF_USE_EFFECT
+                    }
+                }
             }
             ins.flags = flags
             // Preserve AST node index for call fallback
@@ -821,6 +897,10 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
                     }
                 }
                 i = i + 1u32
+            }
+            if l_has_global_assign(l, ast, n.c, mut bound) && !l.hir.hook_violation {
+                l.hir.hook_violation = true
+                l.hir.violation_code = 7u8
             }
             l_collect_captures(l, ast, n.c, mut caps, mut bound)
             let ls = l.hir.arg_places.len().to_u32()
@@ -1219,6 +1299,38 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
             alternate: NONE_U32,
             fallthrough: NONE_U32,
             value: NONE_U32,
+        }
+    }
+
+    // Lowercase test/component functions that return JSX, call hooks, or return
+    // a freshly allocated object/array are memoized as components/hooks.
+    if !l.hir.is_component && !l.hir.is_hook {
+        for ins in l.hir.instrs {
+            if ins.kind == InstrKind.JsxElement || ins.kind == InstrKind.JsxFragment
+                || (ins.kind == InstrKind.CallExpr && (ins.flags & HF_IS_HOOK) != 0u32) {
+                l.hir.is_component = true
+                break
+            }
+        }
+    }
+    if !l.hir.is_component && !l.hir.is_hook {
+        for blk in l.hir.blocks {
+            if blk.term.kind == TermKind.Return && blk.term.value != NONE_U32 {
+                let rv = blk.term.value
+                let rdi = l.hir.places[rv.to_u64()].def_instr
+                if rdi != NONE_U32 {
+                    let ri = l.hir.instrs[rdi.to_u64()]
+                    let eff_i = ri
+                    if ri.kind == InstrKind.StoreLocal && ri.op2 != NONE_U32 {
+                        let odi = l.hir.places[ri.op2.to_u64()].def_instr
+                        if odi != NONE_U32 { eff_i = l.hir.instrs[odi.to_u64()] }
+                    }
+                    if eff_i.kind == InstrKind.ObjectExpr || eff_i.kind == InstrKind.ArrayExpr {
+                        l.hir.is_component = true
+                        break
+                    }
+                }
+            }
         }
     }
 

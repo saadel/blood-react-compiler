@@ -185,6 +185,40 @@ test "loops: for, for..of, while, and nested loop + accumulator lift into reacti
     assert verify_cache_slots(while_res.code)
 }
 
+test "v0.3 parity: spread calls, lowercase JSX/hook components, and Rules-of-React bailouts" {
+    let spread_src = "function Component(props) { const x = makeArray(...props.a, null, ...props.b); return x; }"
+    let spread_res = compile_source(spread_src, false, false)
+    assert spread_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(spread_res.code)
+
+    let lc_src = "function component(a) { let x = useMemo(() => [a], [a]); return <Foo x={x}></Foo>; }"
+    let lc_res = compile_source(lc_src, false, false)
+    assert !lc_res.code.contains("useMemo(")
+    assert lc_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(lc_res.code)
+
+    let const_src = "function Component() { const x = 0; x = 1; }"
+    assert compile_source(const_src, false, false).bailout_count == 1u32
+
+    let glob_src = "function Component() { someGlobal = true; }"
+    assert compile_source(glob_src, false, false).bailout_count == 1u32
+
+    let ref_src = "function Component() { const ref = useRef(); return ref.current; }"
+    assert compile_source(ref_src, false, false).bailout_count == 1u32
+
+    let ref_opt = "function Component() { const ref = useRef(); return ref?.current; }"
+    assert compile_source(ref_opt, false, false).bailout_count == 1u32
+
+    let prop_hook = "function Component() { const x = Foo.useFoo; return x(); }"
+    assert compile_source(prop_hook, false, false).bailout_count == 1u32
+
+    let ctx_mut = "function Component(props) { const ctx = useContext(C); ctx.value = props.v; return ctx.value; }"
+    assert compile_source(ctx_mut, false, false).bailout_count == 1u32
+
+    let alias_mut = "function Foo() { const [state, setState] = useState({ a: {} }); const a = state.a; a.x = 1; return state; }"
+    assert compile_source(alias_mut, false, false).bailout_count == 1u32
+}
+
 test "memfs: batch compile_path_to_fs is deterministic and isolated" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/in/nested")?

@@ -129,13 +129,18 @@ def main() -> int:
         decision_ok = (expected == "error" and bailed_out) or (expected == "code" and not bailed_out)
 
         ssa_ok = all(f.get("ssa_valid", True) for f in scopes_data) if scopes_data else True
-        slots_ok = verify_cache_slots(code)
+        slots_ok = verify_cache_slots(code) if ("const $ = _c(" in code) else True
         ir_ok = ssa_ok and slots_ok
+
+        exp_path = fixtures_dir / entry["expect"]
+        exp_text = exp_path.read_text(encoding="utf-8") if exp_path.exists() else ""
+        meta_has_cache = ("_c(" in exp_text)
 
         has_cache = ("const $ = _c(" in code) and (
             "$[" in code or "react.memo_cache_sentinel" in code
         )
-        memo_ok = True if expected == "error" else has_cache
+        # True memoization parity: match whether Meta's .expect.md emits _c(N).
+        memo_ok = True if expected == "error" else (has_cache == meta_has_cache)
 
         row = {
             **entry,
@@ -216,7 +221,7 @@ def main() -> int:
 
     # Write parity_results.md
     lines = [
-        "# Official React Compiler Parity Results (`brc` v0.2)",
+        "# Official React Compiler Parity Results (`brc` v0.3)",
         "",
         f"Tested against **{total} real fixtures** from `facebook/react` (`compiler/packages/babel-plugin-react-compiler/src/__tests__/fixtures/compiler/`).",
         "",

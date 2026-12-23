@@ -1,0 +1,14 @@
+{
+  "name": "vite-plugin-brc",
+  "version": "0.3.0",
+  "description": "Zero-dependency Vite plugin for the pure-Blood WebAssembly React Compiler (brc.wasm)",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "license": "MIT"
+}

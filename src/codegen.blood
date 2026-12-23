@@ -85,6 +85,9 @@ pub fn violation_reason(code: u8) -> str {
         4u8 => "hook called inside a logical expression",
         5u8 => "cannot mutate props, state, or hook arguments",
         6u8 => "unsupported eval call",
+        7u8 => "cannot reassign const or global variable",
+        8u8 => "cannot access ref.current during render",
+        9u8 => "hook accessed without calling it",
         _ => "",
     }
 }
@@ -1254,6 +1257,21 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
 pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOutput {
     let toks = lex_all(src)
     let ast = parse(src, move toks)
+
+    // If the file already imports react/compiler-runtime (already compiled), skip re-compiling.
+    if ast.has_compiler_runtime_import {
+        let out = std.bytes.Bytes.with_capacity(src.len() + 16u64)
+        out.push_str(src)
+        return CompileOutput {
+            code: out.to_str() ?? "",
+            hir_json: "[]",
+            scopes_json: "[]",
+            cache_slots_total: 0u32,
+            scope_count_total: 0u32,
+            bailout_count: 0u32,
+            fn_count: ast.fns.len().to_u32(),
+        }
+    }
 
     let compiled = Vec.new<CompiledFn>()
     let need_runtime = false

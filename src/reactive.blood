@@ -20,11 +20,13 @@ fn is_param_setup(hir: HirFn, ins: HirInstr) -> bool {
     false
 }
 
-/// Returns true if instruction allocates a JS object, array, closure, or JSX node.
+/// Returns true if instruction allocates a JS object, array, closure, or JSX node
+/// (or calls a non-hook function with spread arguments).
 pub fn is_alloc_instr(ins: HirInstr) -> bool {
     match ins.kind {
         InstrKind.ObjectExpr | InstrKind.ArrayExpr | InstrKind.ArrowFn
         | InstrKind.JsxElement | InstrKind.JsxFragment | InstrKind.NewExpr => true,
+        InstrKind.CallExpr => (ins.flags & HF_IS_HOOK) == 0u32 && (ins.flags & HF_HAS_SPREAD_ARG) != 0u32,
         _ => false,
     }
 }
@@ -149,7 +151,12 @@ fn scope_has_alloc(hir: HirFn, bid: u32, start_idx: u32, end_idx: u32) -> bool {
     let idx = start_idx
     while idx <= end_idx {
         let iid = blk.instrs[idx.to_u64()]
-        if is_alloc_instr(hir.instrs[iid.to_u64()]) { return true }
+        let ins = hir.instrs[iid.to_u64()]
+        if ins.kind == InstrKind.ArrowFn && !ins.allocates {
+            idx = idx + 1u32
+            continue
+        }
+        if is_alloc_instr(ins) { return true }
         idx = idx + 1u32
     }
     false
@@ -206,37 +213,112 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
         return
     }
 
-    // 0. Additional Rules-of-React safety bailouts (mutating props/hook-args/state/context).
+    // 0. Additional Rules-of-React safety bailouts.
+    let const_idents = Vec.new<u32>()
+    let ref_idents = Vec.new<u32>()
+    let hook_val_idents = Vec.new<u32>()
+    let ci: u64 = 0u64
+    while ci < hir.instrs.len() {
+        let cins = hir.instrs[ci]
+        if cins.kind == InstrKind.StoreLocal && (cins.flags & HF_REASSIGN) == 0u32 && (cins.flags & HF_CONST) != 0u32 && cins.lvalue != NONE_U32 {
+            let id = hir.places[cins.lvalue.to_u64()].ident_id
+            if !const_idents.contains(id) { const_idents.push(id) }
+        }
+        if cins.kind == InstrKind.StoreLocal && cins.op2 != NONE_U32 && cins.lvalue != NONE_U32 {
+            let op_di = hir.places[cins.op2.to_u64()].def_instr
+            if op_di != NONE_U32 {
+                let od = hir.instrs[op_di.to_u64()]
+                if is_hook_instr(od) {
+                    let id = hir.places[cins.lvalue.to_u64()].ident_id
+                    if !hook_val_idents.contains(id) { hook_val_idents.push(id) }
+                    if (od.flags & HF_USE_REF) != 0u32 && !ref_idents.contains(id) {
+                        ref_idents.push(id)
+                    }
+                }
+            }
+        }
+        if cins.kind == InstrKind.DestructureProp && cins.op1 != NONE_U32 && cins.lvalue != NONE_U32 {
+            let hdi = hir.places[cins.op1.to_u64()].def_instr
+            if hdi != NONE_U32 && is_hook_instr(hir.instrs[hdi.to_u64()]) {
+                let id = hir.places[cins.lvalue.to_u64()].ident_id
+                if !hook_val_idents.contains(id) { hook_val_idents.push(id) }
+            }
+        }
+        ci = ci + 1u64
+    }
+
     let vi: u64 = 0u64
     while vi < hir.instrs.len() {
         let vins = hir.instrs[vi]
+        // Reassigning an undeclared global or a const local
+        if vins.kind == InstrKind.StoreLocal && (vins.flags & HF_REASSIGN) != 0u32 {
+            if (vins.flags & HF_GLOBAL_ASSIGN) != 0u32 {
+                hir.hook_violation = true
+                hir.violation_code = 7u8
+                return
+            }
+            if vins.lvalue != NONE_U32 && const_idents.contains(hir.places[vins.lvalue.to_u64()].ident_id) {
+                hir.hook_violation = true
+                hir.violation_code = 7u8
+                return
+            }
+        }
+        // Reading ref.current / ref?.current during render or in hook deps
+        if vins.kind == InstrKind.PropertyLoad && (vins.flags & HF_PROP_CURRENT) != 0u32 && vins.op1 != NONE_U32 {
+            let base_pl = hir.places[vins.op1.to_u64()]
+            let is_ref = ref_idents.contains(base_pl.ident_id)
+            if !is_ref && base_pl.def_instr != NONE_U32 {
+                let bdi = hir.instrs[base_pl.def_instr.to_u64()]
+                if is_hook_instr(bdi) && (bdi.flags & HF_USE_REF) != 0u32 { is_ref = true }
+            }
+            if is_ref {
+                hir.hook_violation = true
+                hir.violation_code = 8u8
+                return
+            }
+        }
+        // Accessing hook as uncalled property (`const x = Foo.useFoo`)
+        if vins.kind == InstrKind.PropertyLoad && (vins.flags & HF_PROP_HOOK) != 0u32 && vins.lvalue != NONE_U32 {
+            let called_directly = false
+            for oi in hir.instrs {
+                if oi.kind == InstrKind.CallExpr && oi.op1 == vins.lvalue {
+                    called_directly = true
+                    break
+                }
+            }
+            if !called_directly {
+                hir.hook_violation = true
+                hir.violation_code = 9u8
+                return
+            }
+        }
+        // Mutating props, state, context, or hook arguments (including 1-level property aliases)
         if vins.kind == InstrKind.AssignProp && vins.op1 != NONE_U32 {
-            let target_pl = hir.places[vins.op1.to_u64()]
-            if target_pl.def_instr != NONE_U32 {
-                let tdi = hir.instrs[target_pl.def_instr.to_u64()]
-                if tdi.kind == InstrKind.PropertyLoad && tdi.op1 != NONE_U32 {
-                    let base_pl = hir.places[tdi.op1.to_u64()]
-                    if base_pl.kind == PlaceKind.Param {
-                        hir.hook_violation = true
-                        hir.violation_code = 5u8
-                        return
-                    }
-                    if base_pl.def_instr != NONE_U32 {
-                        let bdi = hir.instrs[base_pl.def_instr.to_u64()]
-                        if is_hook_instr(bdi) {
-                            hir.hook_violation = true
-                            hir.violation_code = 5u8
-                            return
-                        }
-                        if bdi.kind == InstrKind.DestructureProp && bdi.op1 != NONE_U32 {
-                            let hdi = hir.places[bdi.op1.to_u64()].def_instr
-                            if hdi != NONE_U32 && is_hook_instr(hir.instrs[hdi.to_u64()]) {
-                                hir.hook_violation = true
-                                hir.violation_code = 5u8
-                                return
-                            }
-                        }
-                    }
+            let cur_p = vins.op1
+            let steps: u32 = 0u32
+            while cur_p != NONE_U32 && steps < 4u32 {
+                steps = steps + 1u32
+                let cpl = hir.places[cur_p.to_u64()]
+                if cpl.kind == PlaceKind.Param || hook_val_idents.contains(cpl.ident_id) {
+                    hir.hook_violation = true
+                    hir.violation_code = 5u8
+                    return
+                }
+                if cpl.def_instr == NONE_U32 { break }
+                let cdi = hir.instrs[cpl.def_instr.to_u64()]
+                if is_hook_instr(cdi) {
+                    hir.hook_violation = true
+                    hir.violation_code = 5u8
+                    return
+                }
+                if cdi.kind == InstrKind.PropertyLoad {
+                    cur_p = cdi.op1
+                } else if cdi.kind == InstrKind.StoreLocal {
+                    cur_p = cdi.op2
+                } else if cdi.kind == InstrKind.DestructureProp {
+                    cur_p = cdi.op1
+                } else {
+                    break
                 }
             }
         }
@@ -258,6 +340,16 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             hir.instrs[ii].reactive = true
             if ins.lvalue != NONE_U32 {
                 hir.places[ins.lvalue.to_u64()].reactive = true
+            }
+        }
+        if is_hook_instr(ins) && (ins.flags & HF_USE_EFFECT) != 0u32 && ins.list_len == 1u32 {
+            // useEffect(fn) with no deps array runs every render; don't allocate a cache slot just for fn.
+            let cb_p = hir.arg_places[ins.list_start.to_u64()]
+            if cb_p != NONE_U32 && hir.places[cb_p.to_u64()].def_instr != NONE_U32 {
+                let cbi = hir.places[cb_p.to_u64()].def_instr.to_u64()
+                if hir.instrs[cbi].kind == InstrKind.ArrowFn {
+                    hir.instrs[cbi].allocates = false
+                }
             }
         }
         if is_alloc_instr(ins) && ins.lvalue != NONE_U32 {
