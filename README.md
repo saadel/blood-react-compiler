@@ -2,7 +2,7 @@
 
 A pure-Blood vertical slice of the React Compiler (auto-memoizing TSX/JSX compiler), built with zero `unsafe` and zero C/FFI dependencies in the core compiler.
 
-Compiles to a **942 KB native binary** and a **257 KB WebAssembly module (88 KB gzipped, zero host imports)** with a live 3-pane browser playground (`playground/index.html`) and a zero-dependency Vite plugin (`vite-plugin-brc/`).
+Compiles to a **942 KB native binary** and a **257 KB WebAssembly module (88 KB gzipped, zero host imports)** with a **[live 3-pane browser playground](https://saadel.dev/brc/)** (`playground/index.html`) and a zero-dependency Vite plugin (`vite-plugin-brc/`).
 
 ## Before / After
 
@@ -189,11 +189,11 @@ python3 -m http.server -d playground 8080
 
 ## Scope & Limitations
 
-`brc` v0.2 is a pure-Blood vertical slice of the React Compiler architecture, not a drop-in replacement for `babel-plugin-react-compiler`:
+`brc` v0.3 is a pure-Blood vertical slice of the React Compiler architecture, not a drop-in replacement for `babel-plugin-react-compiler`:
 
 - **`useMemo` / `useCallback` unwrapping**: Bare and `React.`-namespaced `useCallback(fn, deps)` and single-expression / single-return `useMemo(() => ..., deps)` calls are unwrapped directly into reactive scopes and `$[i]` cache slots (dropping `deps`). Calls with omitted `deps`, multiple returns, or inner control flow safely remain wrapped.
 - **Loop-body memoization**: `for`, `for..of`, and `while` loops lower into explicit `Header -> Body -> Latch -> Exit` CFG blocks with SSA `Phi` nodes. Loop blocks are marked non-splittable, and allocating or accumulator-mutating loops (including nested loops) are lifted with their accumulator declaration into one enclosing reactive scope.
-- **Alias & effect analysis**: Reactivity and mutability inference is intraprocedural and conservative — it does not yet perform full Babel-level escape/alias tracking, ref-read validation (`ref.current`), `const` reassignment checks, or custom library purity annotations.
+- **Alias & effect analysis**: Reactivity and mutability inference is intraprocedural and conservative — it validates Rules of React (ref.current reads, const/global reassignments, hook/prop/state mutations), but does not yet perform full cross-branch alias-cycle tracking or custom library purity annotations.
 - **Inline callback bodies**: Arrow function bodies inside reactive scopes emit with lightweight token-level TS stripping; complex inline TS syntax (e.g. nested destructured parameter type annotations inside inline arrows) is not yet fully lowered through HIR.
 - **JS/TS coverage**: Covers the standard component/hook subset, not full ECMAScript/TypeScript (classes, generators, decorators, regex literals, tagged templates).
 

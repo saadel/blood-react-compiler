@@ -4,7 +4,32 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>brc: Blood React Compiler Playground</title>
+  <link rel="preload" href="fonts/OpenMono-Regular-latin.woff2" as="font" type="font/woff2" crossorigin />
   <style>
+    @font-face {
+      font-family: "OpenMono";
+      src: url("fonts/OpenMono-Regular-latin.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+      unicode-range: U+0000-017F, U+0192, U+0218-021B, U+02BB-02BC, U+02C6-02DD, U+0300-0304, U+0306-0308, U+030A-030C, U+0327-0328, U+2000-206F, U+20AC, U+2122, U+2190-2199, U+21B5, U+2212, U+221E, U+2248, U+2260-2265, U+2303-2318, U+232B, U+238B, U+23CE, U+2500-259F, U+25A0-25CF, U+26A0, U+2713-2717, U+276F, U+10C0DE;
+    }
+    @font-face {
+      font-family: "OpenMono";
+      src: url("fonts/OpenMono-Italic-latin.woff2") format("woff2");
+      font-weight: 400;
+      font-style: italic;
+      font-display: swap;
+      unicode-range: U+0000-017F, U+0192, U+0218-021B, U+02BB-02BC, U+02C6-02DD, U+0300-0304, U+0306-0308, U+030A-030C, U+0327-0328, U+2000-206F, U+20AC, U+2122, U+2190-2199, U+21B5, U+2212, U+221E, U+2248, U+2260-2265, U+2303-2318, U+232B, U+238B, U+23CE, U+2500-259F, U+25A0-25CF, U+26A0, U+2713-2717, U+276F, U+10C0DE;
+    }
+    @font-face {
+      font-family: "OpenMono";
+      src: url("fonts/OpenMono-SemiBold-latin.woff2") format("woff2");
+      font-weight: 600;
+      font-style: normal;
+      font-display: swap;
+      unicode-range: U+0000-017F, U+0192, U+0218-021B, U+02BB-02BC, U+02C6-02DD, U+0300-0304, U+0306-0308, U+030A-030C, U+0327-0328, U+2000-206F, U+20AC, U+2122, U+2190-2199, U+21B5, U+2212, U+221E, U+2248, U+2260-2265, U+2303-2318, U+232B, U+238B, U+23CE, U+2500-259F, U+25A0-25CF, U+26A0, U+2713-2717, U+276F, U+10C0DE;
+    }
     :root {
       --bg: #0f1115;
       --panel: #151821;
@@ -15,7 +40,7 @@
       --accent: #e05252;
       --accent-soft: rgba(224, 82, 82, 0.14);
       --ok: #3fb97a;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --mono: "OpenMono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
@@ -507,7 +532,7 @@ export function Broken({ flag }) {
 
     (async () => {
       try {
-        const wasmUrl = (location.pathname.endsWith("/") ? "./brc.wasm" : `${location.pathname}/brc.wasm`) + "?v=0.3.1";
+        const wasmUrl = new URL("brc.wasm", document.baseURI).href + "?v=0.3.1";
         const res = await fetch(wasmUrl);
         const bytes = await res.arrayBuffer();
         const { instance } = await WebAssembly.instantiate(bytes, {});
