@@ -1,7 +1,7 @@
 namespace brc
 
 @derive(cli.Command)
-@cli.Command(name: "brc", about: "Experimental pure-Blood React Compiler implementation (auto-memoizing TSX/JSX)")
+@cli.Command(name: "brc", about: "Auto-memoizing React compiler written in Blood (TSX/JSX)")
 pub enum Cli {
     /// Compile a single TSX/JSX file or all TSX/JSX files in a directory.
     Compile {
