@@ -1,0 +1,32 @@
+:root {
+  font-family: system-ui, -apple-system, sans-serif;
+  color: #1f2937;
+  background: #f8fafc;
+}
+body {
+  margin: 0;
+  padding: 2rem;
+}
+main {
+  max-width: 42rem;
+  margin: 0 auto;
+  display: grid;
+  gap: 1rem;
+}
+.card {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+button {
+  font: inherit;
+  padding: 0.4rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #eff6ff;
+  cursor: pointer;
+}
+button:hover {
+  background: #dbeafe;
+}

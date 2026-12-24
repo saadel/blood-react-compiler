@@ -134,6 +134,9 @@ pub struct FnInfo {
     is_hook: bool,
     is_async: bool,
     hook_violation: bool,
+    // React Compiler directive prologue flags ("use no memo" / "use memo")
+    no_memo: bool,
+    use_memo: bool,
     // Span for source region of this top-level decl (for bailout / raw emit)
     decl_start: u32,
     decl_end: u32,
@@ -150,6 +153,8 @@ pub struct Ast {
     top_stmts: Vec<u32>,
     fns: Vec<FnInfo>,
     has_compiler_runtime_import: bool,
+    file_no_memo: bool,
+    file_use_memo: bool,
 }
 
 pub fn Ast.new() -> Ast {
@@ -163,6 +168,8 @@ pub fn Ast.new() -> Ast {
         top_stmts: Vec.new<u32>(),
         fns: Vec.new<FnInfo>(),
         has_compiler_runtime_import: false,
+        file_no_memo: false,
+        file_use_memo: false,
     }
 }
 
@@ -1373,6 +1380,45 @@ fn p_parse_var_decl(mut p: Parser, export_flags: u32) -> u32 {
     p_add(mut p, move n)
 }
 
+// Returns 0 = not a directive, 1 = "use no memo", 2 = "use memo".
+fn p_directive_kind(p: Parser, stmt_id: u32) -> u8 {
+    if stmt_id == NONE_U32 || stmt_id.to_u64() >= p.ast.nodes.len() { return 0u8 }
+    let sn = p.ast.nodes[stmt_id.to_u64()]
+    if sn.kind != NodeKind.ExprStmt || sn.a == NONE_U32 { return 0u8 }
+    let en = p.ast.nodes[sn.a.to_u64()]
+    if en.kind != NodeKind.Str { return 0u8 }
+    let raw: view str = span_text(p.src, en.start, en.end)
+    if raw == "\"use no memo\"" || raw == "'use no memo'" { return 1u8 }
+    if raw == "\"use memo\"" || raw == "'use memo'" { return 2u8 }
+    0u8
+}
+
+// Scans the directive prologue (leading string-literal statements) of a block body.
+fn p_body_directive(p: Parser, body_node: u32) -> u8 {
+    if body_node == NONE_U32 || body_node.to_u64() >= p.ast.nodes.len() { return 0u8 }
+    let bn = p.ast.nodes[body_node.to_u64()]
+    if bn.kind != NodeKind.BlockStmt { return 0u8 }
+    let saw_use_memo = false
+    let i: u32 = 0u32
+    while i < bn.b {
+        let sid = p.ast.children[(bn.a + i).to_u64()]
+        let dk = p_directive_kind(p, sid)
+        if dk == 1u8 { return 1u8 }
+        if dk == 2u8 {
+            saw_use_memo = true
+            i = i + 1u32
+            continue
+        }
+        let sn = p.ast.nodes[sid.to_u64()]
+        if sn.kind == NodeKind.ExprStmt && sn.a != NONE_U32 && p.ast.nodes[sn.a.to_u64()].kind == NodeKind.Str {
+            i = i + 1u32
+            continue
+        }
+        break
+    }
+    if saw_use_memo { 2u8 } else { 0u8 }
+}
+
 fn p_parse_stmt(mut p: Parser) -> u32 {
     let k = p_kind(p)
     if k == TokKind.Semi {
@@ -1675,6 +1721,7 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
         let fname: view str = span_text(p.src, ns, ne)
         let is_comp = is_component_name(fname)
         let is_hk = is_hook_name(fname)
+        let dk = p_body_directive(p, body)
         let n = p_blank(NodeKind.FnDecl, start, end)
         n.name_start = ns
         n.name_end = ne
@@ -1697,6 +1744,8 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
             is_hook: is_hk,
             is_async,
             hook_violation: viol != 0u8,
+            no_memo: dk == 1u8,
+            use_memo: dk == 2u8,
             decl_start: start,
             decl_end: end,
             violation_code: viol,
@@ -1722,6 +1771,7 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
                 let is_comp = is_component_name(fname)
                 let is_hk = is_hook_name(fname)
                 let viol = p.cur_violation
+                let dk = p_body_directive(p, init_n.c)
                 p.ast.fns.push(FnInfo {
                     node_id: id,
                     name_start: vn.name_start,
@@ -1736,6 +1786,8 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
                     is_hook: is_hk,
                     is_async: (init_n.flags & FLAG_ASYNC) != 0u32,
                     hook_violation: viol != 0u8,
+                    no_memo: dk == 1u8,
+                    use_memo: dk == 2u8,
                     decl_start: vn.start,
                     decl_end: vn.end,
                     violation_code: viol,
@@ -1770,6 +1822,23 @@ pub fn parse(src: str, move toks: Vec<Token>) -> Ast {
         if p.pos == before {
             p_adv(mut p)
         }
+    }
+    // Recognize file-level directive prologue ("use no memo" / "use memo").
+    let si: u64 = 0u64
+    while si < p.ast.top_stmts.len() {
+        let sid = p.ast.top_stmts[si]
+        let dk = p_directive_kind(p, sid)
+        if dk == 1u8 {
+            p.ast.file_no_memo = true
+        } else if dk == 2u8 {
+            p.ast.file_use_memo = true
+        } else {
+            let sn = p.ast.nodes[sid.to_u64()]
+            let is_str_stmt = sn.kind == NodeKind.ExprStmt && sn.a != NONE_U32
+                && p.ast.nodes[sn.a.to_u64()].kind == NodeKind.Str
+            if !is_str_stmt { break }
+        }
+        si = si + 1u64
     }
     p.ast
 }

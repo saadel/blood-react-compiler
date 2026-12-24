@@ -190,6 +190,8 @@ pub struct HirFn {
     is_component: bool,
     is_hook: bool,
     hook_violation: bool,
+    no_memo: bool,
+    use_memo: bool,
     violation_code: u8,
     blocks: Vec<BasicBlock>,
     instrs: Vec<HirInstr>,
@@ -221,6 +223,8 @@ pub fn HirFn.new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_
         is_component: is_comp,
         is_hook: is_hk,
         hook_violation: viol,
+        no_memo: false,
+        use_memo: false,
         violation_code: vcode,
         blocks: Vec.new<BasicBlock>(),
         instrs: Vec.new<HirInstr>(),
@@ -1232,6 +1236,8 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
         cur_block: entry,
         env: Map.new<str, u32>(),
     }
+    l.hir.no_memo = fi.no_memo
+    l.hir.use_memo = fi.use_memo
 
     // Lower parameters (including destructured props)
     let i: u32 = 0u32
@@ -1300,6 +1306,11 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
             fallthrough: NONE_U32,
             value: NONE_U32,
         }
+    }
+
+    // "use memo" opts any function into memoization even if not name-detected.
+    if l.hir.use_memo {
+        l.hir.is_component = true
     }
 
     // Lowercase test/component functions that return JSX, call hooks, or return

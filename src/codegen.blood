@@ -759,7 +759,8 @@ fn em_emit_jsx_child(mut em: Emitter, kp: u32, mut out: std.bytes.Bytes, depth: 
 
 fn em_emit_destructure_stmt(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes, depth: u32) {
     let ins = em.hir.instrs[iid.to_u64()]
-    let kw = if (ins.flags & HF_CONST) != 0u32 { "const " } else { "let " }
+    let has_default = ins.op2 != NONE_U32
+    let kw = if (ins.flags & HF_CONST) != 0u32 && !has_default { "const " } else { "let " }
     let nm = em_place_name(mut em, ins.lvalue)
     emit_indent(mut out, depth)
     out.push_str(kw)
@@ -775,12 +776,43 @@ fn em_emit_destructure_stmt(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes,
         out.push_byte(46u8)
         out.push_str(span_text(em.src, ins.span_start, ins.span_end))
     }
-    if ins.op2 != NONE_U32 {
-        out.push_str(" ?? ")
-        em_emit_place(mut em, ins.op2, mut out, depth)
-    }
     out.push_str(";\n")
+    if has_default {
+        emit_indent(mut out, depth)
+        out.push_str("if (")
+        out.push_str(nm)
+        out.push_str(" === undefined) ")
+        out.push_str(nm)
+        out.push_str(" = ")
+        em_emit_place(mut em, ins.op2, mut out, depth)
+        out.push_str(";\n")
+    }
     let _ = em.materialized.insert(ins.lvalue)
+}
+
+fn em_is_param_destructure(hir: HirFn, ins: HirInstr) -> bool {
+    if ins.kind != InstrKind.DestructureProp || ins.op1 == NONE_U32 { return false }
+    if ins.op1.to_u64() >= hir.places.len() { return false }
+    let src_pl = hir.places[ins.op1.to_u64()]
+    // Synthetic destructured-parameter place (created by lower_fn for {a} / [a] params).
+    src_pl.kind == PlaceKind.Param && src_pl.name_start == NONE_U32
+}
+
+fn em_callee_is_syntax_noise(src: str, hir: HirFn, ins: HirInstr) -> bool {
+    if ins.kind != InstrKind.CallExpr { return false }
+    if ins.op1 == NONE_U32 || ins.op1.to_u64() >= hir.places.len() { return true }
+    let pl = hir.places[ins.op1.to_u64()]
+    if pl.def_instr == NONE_U32 || pl.def_instr.to_u64() >= hir.instrs.len() { return false }
+    let di = hir.instrs[pl.def_instr.to_u64()]
+    if di.kind != InstrKind.LoadGlobal { return false }
+    let name = span_text(src, di.span_start, di.span_end)
+    if name == "switch" || name == "case" || name == "try" || name == "catch" || name == "finally" || name == "default" || name == "do" || name == "else" || name == "throw" || name == "class" || name == "return" {
+        return true
+    }
+    if name == "," || name == ")" || name == "(" || name == ":" || name == ";" || name == "{" || name == "}" || name == "=>" || name == "?" {
+        return true
+    }
+    false
 }
 
 fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut out: std.bytes.Bytes, depth: u32) {
@@ -789,7 +821,7 @@ fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut ou
         InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
         InstrKind.DestructureProp => {
             // Parameter destructuring is already in the JS function signature.
-            if ins.op1 != NONE_U32 && em.hir.places[ins.op1.to_u64()].kind == PlaceKind.Param {
+            if em_is_param_destructure(em.hir, ins) {
                 return
             }
             em_emit_destructure_stmt(mut em, iid, mut out, depth)
@@ -817,19 +849,18 @@ fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut ou
             let _ = em.materialized.insert(ins.lvalue)
         }
         InstrKind.CallExpr => {
+            if em_callee_is_syntax_noise(em.src, em.hir, ins) { return }
             // Hooks (like useEffect) and side-effect calls must always be emitted.
-            if is_hook_instr(ins) || force_emit {
-                let used = em_is_place_used_later(em.hir, ins.lvalue)
-                emit_indent(mut out, depth)
-                if used {
-                    out.push_str("const ")
-                    out.push_str(em_place_name(mut em, ins.lvalue))
-                    out.push_str(" = ")
-                    let _ = em.materialized.insert(ins.lvalue)
-                }
-                em_emit_instr_expr(mut em, iid, mut out, depth)
-                out.push_str(";\n")
+            let used = em_is_place_used_later(em.hir, ins.lvalue)
+            emit_indent(mut out, depth)
+            if used {
+                out.push_str("const ")
+                out.push_str(em_place_name(mut em, ins.lvalue))
+                out.push_str(" = ")
+                let _ = em.materialized.insert(ins.lvalue)
             }
+            em_emit_instr_expr(mut em, iid, mut out, depth)
+            out.push_str(";\n")
         }
         InstrKind.AssignProp => {
             emit_indent(mut out, depth)
@@ -1188,6 +1219,11 @@ fn emit_fn_signature_params(src: str, ast: Ast, fi: FnInfo, mut out: std.bytes.B
 }
 
 fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.bytes.Bytes) {
+    if hir.no_memo {
+        emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
+        out.push_byte(10u8)
+        return
+    }
     if hir.hook_violation {
         out.push_str("/* brc bailout: ")
         out.push_str(violation_reason(hir.violation_code))
@@ -1221,6 +1257,10 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
         out.push_str(" {\n")
     }
 
+    if hir.use_memo {
+        out.push_str("  \"use memo\";\n")
+    }
+
     // Emit React Compiler runtime cache allocation
     out.push_str("  const $ = _c(")
     out.push_u64(hir.cache_size.to_u64())
@@ -1239,10 +1279,8 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
         em.materialized.insert(p)
     }
     for ins in em.hir.instrs {
-        if ins.kind == InstrKind.DestructureProp && ins.op1 != NONE_U32 {
-            if em.hir.places[ins.op1.to_u64()].kind == PlaceKind.Param {
-                let _ = em.materialized.insert(ins.lvalue)
-            }
+        if em_is_param_destructure(em.hir, ins) {
+            let _ = em.materialized.insert(ins.lvalue)
         }
     }
 
@@ -1257,6 +1295,21 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
 pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOutput {
     let toks = lex_all(src)
     let ast = parse(src, move toks)
+
+    // File-level "use no memo": skip compilation for the entire file.
+    if ast.file_no_memo {
+        let out = std.bytes.Bytes.with_capacity(src.len() + 16u64)
+        out.push_str(src)
+        return CompileOutput {
+            code: out.to_str() ?? "",
+            hir_json: "[]",
+            scopes_json: "[]",
+            cache_slots_total: 0u32,
+            scope_count_total: 0u32,
+            bailout_count: 0u32,
+            fn_count: ast.fns.len().to_u32(),
+        }
+    }
 
     // If the file already imports react/compiler-runtime (already compiled), skip re-compiling.
     if ast.has_compiler_runtime_import {
@@ -1285,9 +1338,9 @@ pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOut
         let hir = lower_fn(src, ast, fi_idx.to_u32())
         to_ssa(mut hir)
         infer_reactive_scopes(mut hir)
-        if hir.hook_violation {
+        if hir.hook_violation && !hir.no_memo {
             bailouts = bailouts + 1u32
-        } else if (hir.is_component || hir.is_hook) && hir.cache_size > 0u32 {
+        } else if !hir.no_memo && (hir.is_component || hir.is_hook) && hir.cache_size > 0u32 {
             need_runtime = true
             total_slots = total_slots + hir.cache_size
             total_scopes = total_scopes + hir.scopes.len().to_u32()

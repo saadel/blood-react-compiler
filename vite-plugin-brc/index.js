@@ -5,6 +5,101 @@ const DEFAULT_WASM = fileURLToPath(new URL("../playground/brc.wasm", import.meta
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+// Minimal zero-dependency Base64 VLQ encoder for Source Map v3 mappings.
+function vlq(value) {
+  let n = value < 0 ? ((-value) << 1) | 1 : value << 1;
+  let out = "";
+  do {
+    let digit = n & 31;
+    n >>>= 5;
+    if (n > 0) digit |= 32;
+    out += B64[digit];
+  } while (n > 0);
+  return out;
+}
+
+// Maps each emitted line to the closest original source line (monotonic).
+function mapGeneratedLines(original, generated) {
+  const origLines = original.split("\n");
+  const genLines = generated.split("\n");
+  const origTrim = origLines.map((l) => l.trim());
+  const identRe = /[A-Za-z_$][\w$]*|\d+|["'`][^"'`]+["'`]/g;
+  const lineMap = new Array(genLines.length);
+  let cursor = 0;
+
+  for (let gi = 0; gi < genLines.length; gi++) {
+    const gTrim = genLines[gi].trim();
+    let match = -1;
+
+    if (gTrim.length >= 2) {
+      for (let oi = cursor; oi < origLines.length; oi++) {
+        if (origTrim[oi] === gTrim) {
+          match = oi;
+          break;
+        }
+      }
+      if (match < 0) {
+        const tokens = (gTrim.match(identRe) || []).filter((t) => t.length >= 3);
+        if (tokens.length > 0) {
+          outer: for (let oi = cursor; oi < origLines.length; oi++) {
+            for (const tok of tokens) {
+              if (origLines[oi].includes(tok)) {
+                match = oi;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+      if (match < 0) {
+        for (let oi = cursor; oi < origLines.length; oi++) {
+          if (origTrim[oi].length >= 4 && gTrim.includes(origTrim[oi])) {
+            match = oi;
+            break;
+          }
+        }
+      }
+    }
+
+    if (match >= 0) {
+      cursor = match;
+    } else {
+      // Compiler-generated scaffolding (cache guard, headers, temporaries) anchors to
+      // the current original line so stack frames still land inside the source.
+      match = Math.min(cursor, Math.max(0, origLines.length - 1));
+    }
+    lineMap[gi] = match;
+  }
+  return lineMap;
+}
+
+function buildSourceMap(original, generated, id) {
+  const lineMap = mapGeneratedLines(original, generated);
+  let prevOrigLine = 0;
+  const mappings = lineMap
+    .map((origLine) => {
+      const seg =
+        vlq(0) +
+        vlq(0) +
+        vlq(origLine - prevOrigLine) +
+        vlq(0);
+      prevOrigLine = origLine;
+      return seg;
+    })
+    .join(";");
+
+  return {
+    version: 3,
+    file: id,
+    sources: [id],
+    sourcesContent: [original],
+    names: [],
+    mappings,
+  };
+}
+
 function createCompiler(wasmPath = DEFAULT_WASM) {
   const bytes = readFileSync(wasmPath);
   const mod = new WebAssembly.Module(bytes);
@@ -19,7 +114,7 @@ function createCompiler(wasmPath = DEFAULT_WASM) {
     new Uint8Array(memory.buffer, inPtr, input.length).set(input);
     let written = brc_compile(inPtr, input.length, outPtr, cap);
     if (written < -1) {
-      // Buffer too small: retry once if memory allows (caller gets original on overflow).
+      // Buffer too small: caller gets original on overflow.
       return null;
     }
     if (written < 0) return null;
@@ -29,6 +124,7 @@ function createCompiler(wasmPath = DEFAULT_WASM) {
 
 /**
  * Zero-dependency Vite plugin powered by the freestanding Blood WASM compiler (imports: []).
+ * Emits Source Map v3 with offline VLQ line mappings back to the original TSX/JSX source.
  *
  * @param {{ include?: RegExp, wasmPath?: string }} [options]
  */
@@ -47,7 +143,8 @@ export default function brc(options = {}) {
       if (!include.test(cleanId) || cleanId.includes("node_modules")) return null;
       if (!compile) compile = createCompiler(options.wasmPath);
       const out = compile(code);
-      return out === null || out === code ? null : { code: out, map: null };
+      if (out === null || out === code) return null;
+      return { code: out, map: buildSourceMap(code, out, cleanId) };
     },
   };
 }

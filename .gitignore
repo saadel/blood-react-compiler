@@ -4,6 +4,10 @@ bench/corpus/
 # Downloaded official React Compiler parity fixtures (regenerate via `python3 scripts/fetch_official_fixtures.py`)
 parity_fixtures/
 
+# Example app dependencies and build output
+examples/vite-react-app/node_modules/
+examples/vite-react-app/dist/
+
 # Build & toolchain caches
 .blood/
 brc

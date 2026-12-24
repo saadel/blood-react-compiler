@@ -532,7 +532,7 @@ export function Broken({ flag }) {
 
     (async () => {
       try {
-        const wasmUrl = new URL("brc.wasm", document.baseURI).href + "?v=0.3.1";
+        const wasmUrl = new URL("brc.wasm", document.baseURI).href + "?v=0.4.0";
         const res = await fetch(wasmUrl);
         const bytes = await res.arrayBuffer();
         const { instance } = await WebAssembly.instantiate(bytes, {});

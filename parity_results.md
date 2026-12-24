@@ -1,4 +1,4 @@
-# Official React Compiler Parity Results (`brc` v0.3)
+# Official React Compiler Parity Results (`brc` v0.4)
 
 Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/babel-plugin-react-compiler/src/__tests__/fixtures/compiler/`).
 

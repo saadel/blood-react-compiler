@@ -219,6 +219,41 @@ test "v0.3 parity: spread calls, lowercase JSX/hook components, and Rules-of-Rea
     assert compile_source(alias_mut, false, false).bailout_count == 1u32
 }
 
+test "v0.4 directives: use no memo and use memo (file and function level)" {
+    // File-level "use no memo" (double and single quotes): whole file passthrough.
+    let file_dq = "\"use no memo\";\nexport function A({ x }) { return <div>{x}</div>; }"
+    let fdq = compile_source(file_dq, false, false)
+    assert !fdq.code.contains("_c(")
+    assert fdq.code.contains("use no memo")
+    assert fdq.code.contains("<div>{x}</div>")
+
+    let file_sq = "'use no memo';\nexport function A({ x }) { return <div>{x}</div>; }\nexport function B({ y }) { return <span>{y}</span>; }"
+    let fsq = compile_source(file_sq, false, false)
+    assert !fsq.code.contains("_c(")
+    assert fsq.bailout_count == 0u32
+
+    // Function-level "use no memo" bails out that function only; sibling still compiles.
+    let fn_src = "export function OptOut({ x }) { \"use no memo\"; return <div>{x}</div>; }\nexport function Sibling({ y }) { return <span>{y}</span>; }"
+    let fn_res = compile_source(fn_src, false, false)
+    assert fn_res.code.contains("export function OptOut({ x }) { \"use no memo\"; return <div>{x}</div>; }")
+    assert fn_res.code.contains("export function Sibling({ y }) {")
+    assert fn_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(fn_res.code)
+    // Arrow component with function-level single-quoted directive.
+    let arrow_src = "export const Skip = ({ x }) => { 'use no memo'; return <b>{x}</b>; };\nexport const Keep = ({ y }) => { return <i>{y}</i>; };"
+    let arrow_res = compile_source(arrow_src, false, false)
+    assert arrow_res.code.contains("'use no memo'")
+    assert arrow_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(arrow_res.code)
+
+    // "use memo" forces memoization and preserves the directive.
+    let use_src = "function helper(props) { 'use memo'; let x = [props.foo]; return <div x={x}>hi</div>; }"
+    let use_res = compile_source(use_src, false, false)
+    assert use_res.code.contains("\"use memo\";")
+    assert use_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(use_res.code)
+}
+
 test "memfs: batch compile_path_to_fs is deterministic and isolated" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/in/nested")?
