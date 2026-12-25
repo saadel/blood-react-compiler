@@ -49,7 +49,7 @@ Static allocations emit React's sentinel guard (`Symbol.for("react.memo_cache_se
 
 ```js
 // vite.config.js
-import brc from "vite-plugin-brc";
+import brc from "./vite-plugin-brc/index.js";
 
 export default {
   plugins: [brc()],
