@@ -126,7 +126,7 @@ node scripts/run_runtime_parity.mjs
 
 ## Current Boundaries
 
-`brc` v0.4 targets modern TSX/JSX components and hooks. Where it currently stops short of `babel-plugin-react-compiler`:
+`brc` v0.5 targets modern TSX/JSX components and hooks. Where it currently stops short of `babel-plugin-react-compiler`:
 
 - **Alias & effect analysis:** Intraprocedural and conservative — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook properties, hook/prop/state mutations), but does not track cross-branch alias cycles or custom library purity annotations.
 - **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while` loops, and `try`/`catch`/`finally` are lowered and memoized; `switch` and `do`/`while` are not yet lowered.

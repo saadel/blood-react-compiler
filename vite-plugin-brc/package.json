@@ -1,6 +1,6 @@
 {
   "name": "vite-plugin-brc",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Zero-dependency Vite plugin for the Blood WebAssembly React Compiler (brc.wasm) with VLQ source maps",
   "type": "module",
   "main": "./index.js",
