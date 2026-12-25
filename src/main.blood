@@ -74,7 +74,7 @@ pub fn compile_path_to_fs(
     dump_scopes: bool,
 ) -> (Vec<CompileOutput>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let files = Vec.new<str>()
-    collect_react_files(input_path.clone(), mut files)?
+    collect_react_files(input_path, mut files)?
     let results = Vec.with_capacity<CompileOutput>(files.len())
     let emitted_paths = Vec.with_capacity<str>(files.len())
 
@@ -105,7 +105,13 @@ fn write_line(s: str) needs { std.sys.Stdio } {
     let b = std.bytes.Bytes.new()
     b.push_str(s)
     b.push_byte(10u8)
-    try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => {} }
+    try {
+        std.sys.Stdio.write_out(b.view_of())?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("brc: failed to write output")
+        }
+    }
 }
 
 fn run_compile(

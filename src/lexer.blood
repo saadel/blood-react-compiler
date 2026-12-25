@@ -164,6 +164,7 @@ fn kw_kind(s: view str) -> TokKind {
     }
 }
 
+@derive(Copy)
 pub struct Lexer {
     src: [u8],
     pos: u64,

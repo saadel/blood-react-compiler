@@ -2,7 +2,7 @@
 
 An auto-memoizing TSX/JSX compiler written in [Blood](https://blood-lang.org).
 
-**942 KB** native binary · **91 KB** gzipped WASM (`imports: []`) · **96/100** official Meta fixtures · **25/25** runtime execution parity
+**1.0 MB** native binary · **73 KB** gzipped WASM (`imports: []`) · **96/100** official Meta fixtures · **25/25** runtime execution parity
 
 [**Live Playground**](https://saadel.dev/brc/) · [**Vite Plugin**](#vite-plugin) · [**Benchmarks**](#benchmarks) · [**Parity**](#parity)
 
@@ -45,7 +45,7 @@ Static allocations emit React's sentinel guard (`Symbol.for("react.memo_cache_se
 
 ## Vite Plugin
 
-`vite-plugin-brc` wraps the freestanding 91 KB WASM module with zero dependencies and VLQ Source Map v3 support:
+`vite-plugin-brc` wraps the freestanding 73 KB WASM module with zero dependencies and VLQ Source Map v3 support:
 
 ```js
 // vite.config.js
@@ -66,7 +66,7 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 |---|---|---:|---:|---:|---|
 | `babel-plugin-react-compiler` (Node 22) | Full production React Compiler | **5,523.6 ms** | 9.206 | 322.5 MiB | 15 MB `node_modules` |
 | `oxc-transform-react` (Rust, `--release`) | TS + JSX transform (no memoization) | **20.3 ms** | 0.034 | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.19, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **21.4 ms** | 0.036 | 5.0 MiB | **942 KB** bin / **91 KB** gz WASM |
+| **`brc`** (Blood 0.0.23, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **22.1 ms** | 0.037 | 5.0 MiB | **1.0 MB** bin / **73 KB** gz WASM |
 
 *`oxc-transform-react` does not perform auto-memoization and is included as a native Rust TSX/JSX baseline.*
 
@@ -117,7 +117,7 @@ blood build brc.main -o brc --release
 
 # Build freestanding WASM (requires wasm-ld)
 BLOOD_WASM_LD=/path/to/wasm-ld \
-  blood build brc_wasm --target wasm32-unknown-unknown --emit cdylib --opt z -o playground/brc.wasm
+  blood build brc_wasm --target wasm32-unknown-unknown --emit cdylib --opt z --lto full -o playground/brc.wasm
 
 # Run parity suites
 python3 scripts/fetch_official_fixtures.py && python3 scripts/run_parity.py

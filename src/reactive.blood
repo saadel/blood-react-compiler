@@ -279,12 +279,12 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
         }
         // Accessing hook as uncalled property (`const x = Foo.useFoo`)
         if vins.kind == InstrKind.PropertyLoad && (vins.flags & HF_PROP_HOOK) != 0u32 && vins.lvalue != NONE_U32 {
-            let called_directly = false
-            for oi in hir.instrs {
+            let called_directly = for oi in hir.instrs {
                 if oi.kind == InstrKind.CallExpr && oi.op1 == vins.lvalue {
-                    called_directly = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             if !called_directly {
                 hir.hook_violation = true
@@ -394,14 +394,14 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                 if !hir.instrs[u].reactive {
                     reads.clear()
                     instr_read_places(hir, hir.instrs[u], mut reads)
-                    let any_r = false
-                    for rp in reads {
+                    let any_r = for rp in reads {
                         if rp != NONE_U32 && rp.to_u64() < hir.places.len() {
                             if hir.places[rp.to_u64()].reactive {
-                                any_r = true
-                                break
+                                break true
                             }
                         }
+                    } else {
+                        false
                     }
                     if any_r {
                         hir.instrs[u].reactive = true
