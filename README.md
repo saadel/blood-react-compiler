@@ -2,7 +2,7 @@
 
 An auto-memoizing TSX/JSX compiler written in [Blood](https://blood-lang.org).
 
-**1.0 MB** native binary · **73 KB** gzipped WASM (`imports: []`) · **98/100** official Meta fixtures · **25/25** runtime execution parity
+**1.05 MB** native binary · **76 KB** gzipped WASM (`imports: []`) · **100/100** official Meta fixtures · **27/27** runtime execution parity
 
 [**Live Playground**](https://saadel.dev/brc/) · [**Vite Plugin**](#vite-plugin) · [**Benchmarks**](#benchmarks) · [**Parity**](#parity)
 
@@ -45,7 +45,7 @@ Static allocations emit React's sentinel guard (`Symbol.for("react.memo_cache_se
 
 ## Vite Plugin
 
-`vite-plugin-brc` wraps the freestanding 73 KB WASM module with zero dependencies and VLQ Source Map v3 support:
+`vite-plugin-brc` wraps the freestanding 76 KB WASM module with zero dependencies and VLQ Source Map v3 support:
 
 ```js
 // vite.config.js
@@ -66,7 +66,7 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 |---|---|---:|---:|---:|---|
 | `babel-plugin-react-compiler` (Node 22) | Full production React Compiler | **5,523.6 ms** | 9.206 | 322.5 MiB | 15 MB `node_modules` |
 | `oxc-transform-react` (Rust, `--release`) | TS + JSX transform (no memoization) | **20.3 ms** | 0.034 | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.23, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **22.1 ms** | 0.037 | 5.0 MiB | **1.0 MB** bin / **73 KB** gz WASM |
+| **`brc`** (Blood 0.0.23, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **22.1 ms** | 0.037 | 5.0 MiB | **1.05 MB** bin / **76 KB** gz WASM |
 
 *`oxc-transform-react` does not perform auto-memoization and is included as a native Rust TSX/JSX baseline.*
 
@@ -78,15 +78,15 @@ Fetched from `facebook/react` via [scripts/fetch_official_fixtures.py](scripts/f
 
 | Check | Passing |
 |---|---:|
-| **All 4 checks** | **98 / 100** |
+| **All 4 checks** | **100 / 100** |
 | Decision parity (`## Error` vs `## Code`) | **100 / 100** |
 | Valid JS/JSX (TypeScript parser) | **100 / 100** |
 | IR invariants (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
-| Memoization parity (matches Meta's `_c(N)` decision) | **83 / 85** |
+| Memoization parity (matches Meta's `_c(N)` decision) | **85 / 85** |
 
 ### Runtime Execution Parity
 
-`node scripts/run_runtime_parity.mjs` executes **25/25** uncompiled vs. `brc`-compiled components across 3 renders using a `react/compiler-runtime` shim, asserting deep-equal output on render 1, strict `===` cache hits on render 2 (same props), and fresh recomputation on render 3 (changed props).
+`node scripts/run_runtime_parity.mjs` executes **27/27** uncompiled vs. `brc`-compiled components across 3 renders using a `react/compiler-runtime` shim, asserting deep-equal output on render 1, strict `===` cache hits on render 2 (same props), and fresh recomputation on render 3 (changed props).
 
 ## Architecture
 
@@ -129,7 +129,7 @@ node scripts/run_runtime_parity.mjs
 `brc` v0.4 targets modern TSX/JSX components and hooks. Where it currently stops short of `babel-plugin-react-compiler`:
 
 - **Alias & effect analysis:** Intraprocedural and conservative — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook properties, hook/prop/state mutations), but does not track cross-branch alias cycles or custom library purity annotations.
-- **Control flow:** `if`/`else`, ternaries, and `for`/`for..of`/`while` loops are lowered and memoized; `try`/`catch` is not yet lowered.
+- **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while` loops, and `try`/`catch`/`finally` are lowered and memoized; `switch` and `do`/`while` are not yet lowered.
 - **JS/TS syntax:** Covers the standard functional component/hook subset, not full ECMAScript/TypeScript (classes, generators, decorators, regex literals, tagged templates).
 
 ## License

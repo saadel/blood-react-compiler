@@ -146,8 +146,16 @@ fn compute_scope_deps_decls(
     }
 }
 
+fn is_try_body_block(hir: HirFn, bid: u32) -> bool {
+    for tr in hir.try_regions {
+        if tr.try_bb == bid { return true }
+    }
+    false
+}
+
 fn scope_has_alloc(hir: HirFn, bid: u32, start_idx: u32, end_idx: u32) -> bool {
     let blk = hir.blocks[bid.to_u64()]
+    let in_try = is_try_body_block(hir, bid)
     let idx = start_idx
     while idx <= end_idx {
         let iid = blk.instrs[idx.to_u64()]
@@ -157,6 +165,9 @@ fn scope_has_alloc(hir: HirFn, bid: u32, start_idx: u32, end_idx: u32) -> bool {
             continue
         }
         if is_alloc_instr(ins) { return true }
+        if in_try && ins.kind == InstrKind.CallExpr && (ins.flags & HF_IS_HOOK) == 0u32 {
+            return true
+        }
         idx = idx + 1u32
     }
     false
@@ -671,11 +682,14 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                         dep_slot_base: 0u32,
                         decl_slot_base: 0u32,
                         loop_id: lr.id,
+                        end_block: NONE_U32,
+                        end_instr: NONE_U32,
                     })
                 }
             }
         }
 
+        let in_try = is_try_body_block(hir, bid)
         let len = norm_limit
         let idx: u64 = 0u64
         while idx < len {
@@ -688,7 +702,8 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             let skip = is_hook_instr(ins) || is_param_setup(hir, ins) || is_hook_destr
                 || ins.kind == InstrKind.LoadGlobal
                 || (ins.kind == InstrKind.StoreLocal && (ins.flags & HF_REASSIGN) != 0u32)
-            let is_cand = !skip && (ins.reactive || is_alloc_instr(ins))
+            let try_call = in_try && ins.kind == InstrKind.CallExpr && (ins.flags & HF_IS_HOOK) == 0u32
+            let is_cand = !skip && (ins.reactive || is_alloc_instr(ins) || try_call)
             // Pure standalone LoadConst starts a scope only if we're already inside one
             if ins.kind == InstrKind.LoadConst {
                 is_cand = false
@@ -772,6 +787,8 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                         dep_slot_base: 0u32,
                         decl_slot_base: 0u32,
                         loop_id: NONE_U32,
+                        end_block: NONE_U32,
+                        end_instr: NONE_U32,
                     })
                     raw_deps.push(move d_in)
                     raw_decls.push(move o_out)
@@ -786,6 +803,132 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             raw_scopes.push(lsc2)
             raw_deps.push(move loop_deps_vec)
             raw_decls.push(move loop_decls_vec)
+        }
+
+        // Cross-block diamond + post-merge mutation scope (e.g. `if (a) { x = f(); } else { x = f(); } x.p = 1;`)
+        let bterm = hir.blocks[bi].term
+        if loop_opt is .None && bterm.kind == TermKind.Branch
+            && bterm.fallthrough != NONE_U32 && bterm.target != NONE_U32
+            && bterm.fallthrough.to_u64() < hir.blocks.len()
+            && bterm.target.to_u64() < hir.blocks.len() {
+            let cons_bb = bterm.target
+            let alt_bb = bterm.alternate
+            let merge_bb = bterm.fallthrough
+            let cons_ok = hir.blocks[cons_bb.to_u64()].term.kind == TermKind.Goto
+                && hir.blocks[cons_bb.to_u64()].term.target == merge_bb
+            let alt_ok = alt_bb == NONE_U32 || alt_bb == merge_bb
+                || (alt_bb.to_u64() < hir.blocks.len()
+                    && hir.blocks[alt_bb.to_u64()].term.kind == TermKind.Goto
+                    && hir.blocks[alt_bb.to_u64()].term.target == merge_bb)
+            if cons_ok && alt_ok {
+                // Find last AssignProp in merge_bb whose base object is assigned in cons_bb/alt_bb
+                let branch_idents = Vec.new<u32>()
+                for ciid in hir.blocks[cons_bb.to_u64()].instrs {
+                    let cins = hir.instrs[ciid.to_u64()]
+                    if cins.kind == InstrKind.StoreLocal && cins.lvalue != NONE_U32 {
+                        let cid = hir.places[cins.lvalue.to_u64()].ident_id
+                        if !branch_idents.contains(cid) { branch_idents.push(cid) }
+                    }
+                }
+                if alt_bb != NONE_U32 && alt_bb != merge_bb {
+                    for aiid in hir.blocks[alt_bb.to_u64()].instrs {
+                        let ains = hir.instrs[aiid.to_u64()]
+                        if ains.kind == InstrKind.StoreLocal && ains.lvalue != NONE_U32 {
+                            let aid = hir.places[ains.lvalue.to_u64()].ident_id
+                            if !branch_idents.contains(aid) { branch_idents.push(aid) }
+                        }
+                    }
+                }
+                let mut_idx = NONE_U32
+                let mut_ident = NONE_U32
+                let mi: u64 = 0u64
+                while mi < hir.blocks[merge_bb.to_u64()].instrs.len() {
+                    let miid = hir.blocks[merge_bb.to_u64()].instrs[mi]
+                    let mins = hir.instrs[miid.to_u64()]
+                    if mins.kind == InstrKind.AssignProp && mins.op1 != NONE_U32 {
+                        let base_p = mins.op1
+                        let bdi = hir.places[base_p.to_u64()].def_instr
+                        if bdi != NONE_U32 && hir.instrs[bdi.to_u64()].kind == InstrKind.PropertyLoad && hir.instrs[bdi.to_u64()].op1 != NONE_U32 {
+                            base_p = hir.instrs[bdi.to_u64()].op1
+                        }
+                        let mid = hir.places[base_p.to_u64()].ident_id
+                        if branch_idents.contains(mid) {
+                            mut_idx = mi.to_u32()
+                            mut_ident = mid
+                        }
+                    }
+                    mi = mi + 1u64
+                }
+                if mut_idx != NONE_U32 {
+                    let d_deps = Vec.new<u32>()
+                    let d_dep_idents = Vec.new<u32>()
+                    if bterm.value != NONE_U32 && is_cacheable_dep(hir, bterm.value) {
+                        let tv_id = hir.places[bterm.value.to_u64()].ident_id
+                        if !branch_idents.contains(tv_id) {
+                            d_deps.push(bterm.value)
+                            d_dep_idents.push(tv_id)
+                        }
+                    }
+                    // Collect external reactive deps in cons_bb, alt_bb, and merge_bb[0..=mut_idx]
+                    let scan_bbs = Vec.new<u32>()
+                    scan_bbs.push(cons_bb)
+                    if alt_bb != NONE_U32 && alt_bb != merge_bb { scan_bbs.push(alt_bb) }
+                    for sbb in scan_bbs {
+                        for siid in hir.blocks[sbb.to_u64()].instrs {
+                            reads.clear()
+                            instr_read_places(hir, hir.instrs[siid.to_u64()], mut reads)
+                            for rp in reads {
+                                if rp == NONE_U32 || rp.to_u64() >= hir.places.len() { continue }
+                                let rpl = hir.places[rp.to_u64()]
+                                if branch_idents.contains(rpl.ident_id) { continue }
+                                if is_cacheable_dep(hir, rp) && !d_dep_idents.contains(rpl.ident_id) {
+                                    d_dep_idents.push(rpl.ident_id)
+                                    d_deps.push(rp)
+                                }
+                            }
+                        }
+                    }
+                    let d_decls = Vec.new<u32>()
+                    // Find canonical place for mut_ident (prefer merge_bb phi or term.value or first branch store)
+                    let decl_p = NONE_U32
+                    for ph in hir.blocks[merge_bb.to_u64()].phis {
+                        if ph.ident_id == mut_ident {
+                            decl_p = ph.place
+                            break
+                        }
+                    }
+                    if decl_p == NONE_U32 {
+                        for ciid in hir.blocks[cons_bb.to_u64()].instrs {
+                            let cins = hir.instrs[ciid.to_u64()]
+                            if cins.kind == InstrKind.StoreLocal && cins.lvalue != NONE_U32
+                                && hir.places[cins.lvalue.to_u64()].ident_id == mut_ident {
+                                decl_p = cins.lvalue
+                                break
+                            }
+                        }
+                    }
+                    if decl_p != NONE_U32 {
+                        d_decls.push(decl_p)
+                        raw_scopes.push(ReactiveScope {
+                            id: raw_scopes.len().to_u32(),
+                            block_id: bid,
+                            start_idx: hir.blocks[bid.to_u64()].instrs.len().to_u32(),
+                            end_idx: mut_idx,
+                            deps_start: 0u32,
+                            deps_len: 0u32,
+                            decls_start: 0u32,
+                            decls_len: 0u32,
+                            dep_slot_base: 0u32,
+                            decl_slot_base: 0u32,
+                            loop_id: NONE_U32,
+                            end_block: merge_bb,
+                            end_instr: mut_idx,
+                        })
+                        raw_deps.push(move d_deps)
+                        raw_decls.push(move d_decls)
+                    }
+                }
+            }
         }
         bi = bi + 1u64
     }
@@ -820,13 +963,25 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             dep_slot_base: dep_base,
             decl_slot_base: decl_base,
             loop_id: sc.loop_id,
+            end_block: sc.end_block,
+            end_instr: sc.end_instr,
         })
 
-        let k = sc.start_idx
-        while k <= sc.end_idx {
-            let iid = hir.blocks[sc.block_id.to_u64()].instrs[k.to_u64()]
-            hir.instrs[iid.to_u64()].scope_id = final_id
-            k = k + 1u32
+        if sc.end_block != NONE_U32 {
+            let mbi = sc.end_block.to_u64()
+            let mk: u32 = 0u32
+            while mk <= sc.end_instr && mk.to_u64() < hir.blocks[mbi].instrs.len() {
+                let miid = hir.blocks[mbi].instrs[mk.to_u64()]
+                hir.instrs[miid.to_u64()].scope_id = final_id
+                mk = mk + 1u32
+            }
+        } else {
+            let k = sc.start_idx
+            while k <= sc.end_idx {
+                let iid = hir.blocks[sc.block_id.to_u64()].instrs[k.to_u64()]
+                hir.instrs[iid.to_u64()].scope_id = final_id
+                k = k + 1u32
+            }
         }
         si = si + 1u64
     }

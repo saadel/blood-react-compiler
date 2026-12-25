@@ -392,3 +392,33 @@ test "property: random generated components keep SSA and cache slots valid" (see
     let res = compile_source(src, false, false)
     assert verify_cache_slots(res.code)
 }
+
+test "diamond: object mutated after if/else lifts into single reactive scope" {
+    let src = "function foo(a, b) {\n  let x = someObj();\n  if (a) {\n    x = someObj();\n  } else {\n    x = someObj();\n  }\n  x.f = 1;\n  return x;\n}\n"
+    let ast = parse(src, lex_all(src))
+    assert ast.fns.len() == 1u64
+    let hir = lower_fn(src, ast, 0u32)
+    to_ssa(mut hir)
+    assert verify_ssa(hir)
+    infer_reactive_scopes(mut hir)
+    assert hir.cache_size > 0u32
+    let res = compile_source(src, false, false)
+    assert res.code.contains("const $ = _c(")
+    assert verify_cache_slots(res.code)
+}
+
+test "try/catch: lowers CFG, verifies SSA, and memoizes try body" {
+    let src = "function Component(props) {\n  let x;\n  try {\n    x = throwErrorWithMessage('oops');\n  } catch {\n    x = null;\n  }\n  return x;\n}\n"
+    let ast = parse(src, lex_all(src))
+    assert ast.fns.len() == 1u64
+    let hir = lower_fn(src, ast, 0u32)
+    to_ssa(mut hir)
+    assert verify_ssa(hir)
+    infer_reactive_scopes(mut hir)
+    assert hir.cache_size > 0u32
+    let res = compile_source(src, false, false)
+    assert res.code.contains("try {")
+    assert res.code.contains("catch {")
+    assert res.code.contains("const $ = _c(")
+    assert verify_cache_slots(res.code)
+}

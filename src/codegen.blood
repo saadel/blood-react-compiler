@@ -205,6 +205,14 @@ pub fn dump_hir_json(src: str, compiled: Vec<CompiledFn>) -> str {
                         tb.push_str(place_label(src, hir, blk.term.value))
                     }
                 }
+                TermKind.Try => {
+                    tb.push_str("try bb")
+                    tb.push_u64(blk.term.target.to_u64())
+                    if blk.term.alternate != NONE_U32 {
+                        tb.push_str(" catch bb")
+                        tb.push_u64(blk.term.alternate.to_u64())
+                    }
+                }
                 TermKind.Unreachable => tb.push_str("unreachable"),
             }
             let idom_v: i64 = if blk.idom == NONE_U32 { -1i64 } else { blk.idom.to_i64() }
@@ -904,15 +912,26 @@ fn em_find_scope_at(hir: HirFn, bid: u32, idx: u32) -> Option<ReactiveScope> {
     .None
 }
 
+fn em_ident_materialized(em: Emitter, ident_id: u32) -> bool {
+    for pl in em.hir.places {
+        if pl.ident_id == ident_id && em.materialized.contains(pl.id) {
+            return true
+        }
+    }
+    false
+}
+
 fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, depth: u32) {
-    // Declare output variables
+    // Declare output variables (skip if already bound by an earlier declaration of same ident)
     let oi: u32 = 0u32
     while oi < sc.decls_len {
         let op = em.hir.scope_decls[(sc.decls_start + oi).to_u64()]
-        emit_indent(mut out, depth)
-        out.push_str("let ")
-        out.push_str(em_place_name(mut em, op))
-        out.push_str(";\n")
+        if !em.materialized.contains(op) && !(sc.end_block != NONE_U32 && em_ident_materialized(em, em.hir.places[op.to_u64()].ident_id)) {
+            emit_indent(mut out, depth)
+            out.push_str("let ")
+            out.push_str(em_place_name(mut em, op))
+            out.push_str(";\n")
+        }
         oi = oi + 1u32
     }
 
@@ -938,7 +957,38 @@ fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, d
     out.push_str(") {\n")
 
     // Body of cache miss branch: emit decl instructions and any named locals inside scope
-    if sc.loop_id != NONE_U32 && sc.loop_id.to_u64() < em.hir.loops.len() {
+    if sc.end_block != NONE_U32 {
+        let bterm = em.hir.blocks[sc.block_id.to_u64()].term
+        let d_visited = Vec.with_capacity<bool>(em.hir.blocks.len())
+        let dvi: u64 = 0u64
+        while dvi < em.hir.blocks.len() { d_visited.push(false); dvi = dvi + 1u64 }
+        emit_indent(mut out, depth + 1u32)
+        out.push_str("if (")
+        em_emit_place(mut em, bterm.value, mut out, depth + 1u32)
+        out.push_str(") {\n")
+        em_emit_block_cfg(mut em, bterm.target, sc.end_block, mut d_visited, mut out, depth + 2u32)
+        emit_indent(mut out, depth + 1u32)
+        if bterm.alternate != NONE_U32 && bterm.alternate != sc.end_block {
+            out.push_str("} else {\n")
+            em_emit_block_cfg(mut em, bterm.alternate, sc.end_block, mut d_visited, mut out, depth + 2u32)
+            emit_indent(mut out, depth + 1u32)
+            out.push_str("}\n")
+        } else {
+            out.push_str("}\n")
+        }
+        // Emit merge block instructions up to and including end_instr (e.g. `x.f = 1;`)
+        let m_instrs = em.hir.blocks[sc.end_block.to_u64()].instrs.clone()
+        let midx: u32 = 0u32
+        while midx <= sc.end_instr && midx.to_u64() < m_instrs.len() {
+            em_emit_single_instr_stmt(mut em, m_instrs[midx.to_u64()], false, mut out, depth + 1u32)
+            midx = midx + 1u32
+        }
+        let mk: u32 = 0u32
+        while mk < sc.decls_len {
+            em.materialized.insert(em.hir.scope_decls[(sc.decls_start + mk).to_u64()])
+            mk = mk + 1u32
+        }
+    } else if sc.loop_id != NONE_U32 && sc.loop_id.to_u64() < em.hir.loops.len() {
         let lr = em.hir.loops[sc.loop_id.to_u64()]
         let blk_instrs = em.hir.blocks[sc.block_id.to_u64()].instrs.clone()
         let acc_stop = lr.init_instr_start
@@ -1066,9 +1116,19 @@ fn em_find_loop_at_preheader(hir: HirFn, bid: u32) -> Option<LoopRegion> {
     .None
 }
 
-fn em_emit_block_cfg(
+fn em_find_diamond_scope(hir: HirFn, bid: u32) -> Option<ReactiveScope> {
+    for sc in hir.scopes {
+        if sc.block_id == bid && sc.end_block != NONE_U32 {
+            return .Some(sc)
+        }
+    }
+    .None
+}
+
+fn em_emit_block_cfg_from(
     mut em: Emitter,
     bid: u32,
+    start_idx: u32,
     stop_at: u32,
     mut visited: Vec<bool>,
     mut out: std.bytes.Bytes,
@@ -1082,7 +1142,7 @@ fn em_emit_block_cfg(
     let emitted_loop_scope = false
 
     let instrs = em.hir.blocks[bid.to_u64()].instrs.clone()
-    let idx: u32 = 0u32
+    let idx: u32 = start_idx
     while idx.to_u64() < instrs.len() {
         // Skip for-loop init instructions (emitted inside the `for (...)` header itself)
         if loop_at is .Some(lr) {
@@ -1093,6 +1153,9 @@ fn em_emit_block_cfg(
         }
         match em_find_scope_at(em.hir, bid, idx) {
             .Some(sc) => {
+                if sc.end_block != NONE_U32 {
+                    break
+                }
                 em_emit_scope(mut em, sc, mut out, depth)
                 if sc.loop_id != NONE_U32 {
                     emitted_loop_scope = true
@@ -1105,6 +1168,12 @@ fn em_emit_block_cfg(
                 idx = idx + 1u32
             }
         }
+    }
+
+    if em_find_diamond_scope(em.hir, bid) is .Some(dsc) {
+        em_emit_scope(mut em, dsc, mut out, depth)
+        em_emit_block_cfg_from(mut em, dsc.end_block, dsc.end_instr + 1u32, stop_at, mut visited, mut out, depth)
+        return
     }
 
     if loop_at is .Some(lr) {
@@ -1156,8 +1225,52 @@ fn em_emit_block_cfg(
                 em_emit_block_cfg(mut em, term.fallthrough, stop_at, mut visited, mut out, depth)
             }
         }
+        TermKind.Try => {
+            let tid = term.value
+            if tid != NONE_U32 && tid.to_u64() < em.hir.try_regions.len() {
+                let tr = em.hir.try_regions[tid.to_u64()]
+                emit_indent(mut out, depth)
+                out.push_str("try {\n")
+                em_emit_block_cfg(mut em, tr.try_bb, tr.exit_bb, mut visited, mut out, depth + 1u32)
+                emit_indent(mut out, depth)
+                out.push_str("}")
+                if tr.catch_bb != NONE_U32 {
+                    if tr.err_start != NONE_U32 && tr.err_end != NONE_U32 {
+                        out.push_str(" catch (")
+                        out.push_str(span_text(em.src, tr.err_start, tr.err_end))
+                        out.push_str(") {\n")
+                    } else {
+                        out.push_str(" catch {\n")
+                    }
+                    em_emit_block_cfg(mut em, tr.catch_bb, tr.exit_bb, mut visited, mut out, depth + 1u32)
+                    emit_indent(mut out, depth)
+                    out.push_str("}")
+                }
+                if tr.finally_bb != NONE_U32 {
+                    out.push_str(" finally {\n")
+                    em_emit_block_cfg(mut em, tr.finally_bb, tr.exit_bb, mut visited, mut out, depth + 1u32)
+                    emit_indent(mut out, depth)
+                    out.push_str("}")
+                }
+                out.push_byte(10u8)
+                if tr.exit_bb != NONE_U32 && tr.exit_bb != stop_at {
+                    em_emit_block_cfg(mut em, tr.exit_bb, stop_at, mut visited, mut out, depth)
+                }
+            }
+        }
         TermKind.Unreachable => {}
     }
+}
+
+fn em_emit_block_cfg(
+    mut em: Emitter,
+    bid: u32,
+    stop_at: u32,
+    mut visited: Vec<bool>,
+    mut out: std.bytes.Bytes,
+    depth: u32,
+) {
+    em_emit_block_cfg_from(mut em, bid, 0u32, stop_at, mut visited, mut out, depth)
 }
 
 fn emit_fn_signature_params(src: str, ast: Ast, fi: FnInfo, mut out: std.bytes.Bytes) {

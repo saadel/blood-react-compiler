@@ -127,6 +127,7 @@ pub enum TermKind {
     Unreachable,
     Goto,
     Branch,
+    Try,
     Return,
 }
 
@@ -166,6 +167,18 @@ pub struct BasicBlock {
 }
 
 @derive(Copy)
+pub struct TryRegion {
+    id: u32,
+    entry_bb: u32,
+    try_bb: u32,
+    catch_bb: u32,
+    finally_bb: u32,
+    exit_bb: u32,
+    err_start: u32,
+    err_end: u32,
+}
+
+@derive(Copy)
 pub struct ReactiveScope {
     id: u32,
     block_id: u32,
@@ -181,6 +194,9 @@ pub struct ReactiveScope {
     decl_slot_base: u32,
     // If loop_id != NONE_U32, this scope wraps the entire loop region (and its accumulators)
     loop_id: u32,
+    // If end_block != NONE_U32, this scope spans block_id's Branch through end_block[0..=end_instr]
+    end_block: u32,
+    end_instr: u32,
 }
 
 pub struct HirFn {
@@ -205,6 +221,7 @@ pub struct HirFn {
     scope_deps: Vec<u32>,
     scope_decls: Vec<u32>,
     loops: Vec<LoopRegion>,
+    try_regions: Vec<TryRegion>,
     cache_size: u32,
     // Next synthetic identifier id
     next_ident_id: u32,
@@ -237,6 +254,7 @@ pub fn HirFn.new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_
         scope_deps: Vec.new<u32>(),
         scope_decls: Vec.new<u32>(),
         loops: Vec.new<LoopRegion>(),
+        try_regions: Vec.new<TryRegion>(),
         cache_size: 0u32,
         next_ident_id: 0u32,
         ident_names: Vec.new<str>(),
@@ -1101,6 +1119,70 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             l.env = move saved_env
             l.cur_block = merge_bb
         }
+        NodeKind.TryStmt => {
+            let entry_bb = l.cur_block
+            let try_bb = hir_new_block(mut l.hir)
+            let catch_bb = if n.b != NONE_U32 { hir_new_block(mut l.hir) } else { NONE_U32 }
+            let finally_bb = if n.c != NONE_U32 { hir_new_block(mut l.hir) } else { NONE_U32 }
+            let exit_bb = hir_new_block(mut l.hir)
+
+            let tid = l.hir.try_regions.len().to_u32()
+            l.hir.try_regions.push(TryRegion {
+                id: tid,
+                entry_bb,
+                try_bb,
+                catch_bb,
+                finally_bb,
+                exit_bb,
+                err_start: n.name_start,
+                err_end: n.name_end,
+            })
+
+            l.hir.blocks[entry_bb.to_u64()].term = Terminal {
+                kind: TermKind.Try,
+                target: try_bb,
+                alternate: catch_bb,
+                fallthrough: exit_bb,
+                value: tid,
+            }
+
+            let saved_env = l.env.clone()
+            l.cur_block = try_bb
+            l_lower_stmt(mut l, ast, n.a)
+            if !l_block_terminated(l, l.cur_block) {
+                l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                    kind: TermKind.Goto, target: exit_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                }
+            }
+
+            if catch_bb != NONE_U32 {
+                l.env = saved_env.clone()
+                l.cur_block = catch_bb
+                if n.name_start != NONE_U32 && n.name_end != NONE_U32 {
+                    let _ = l_bind_local(mut l, n.name_start, n.name_end, PlaceKind.Local)
+                }
+                l_lower_stmt(mut l, ast, n.b)
+                if !l_block_terminated(l, l.cur_block) {
+                    l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                        kind: TermKind.Goto, target: exit_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                    }
+                }
+            }
+
+            if finally_bb != NONE_U32 {
+                l.env = saved_env.clone()
+                l.cur_block = finally_bb
+                l_lower_stmt(mut l, ast, n.c)
+                if !l_block_terminated(l, l.cur_block) {
+                    l.hir.blocks[l.cur_block.to_u64()].term = Terminal {
+                        kind: TermKind.Goto, target: exit_bb, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32,
+                    }
+                }
+            }
+
+            l.env = move saved_env
+            l.cur_block = exit_bb
+        }
         NodeKind.ForStmt | NodeKind.ForOfStmt | NodeKind.WhileStmt => {
             // Lower loop into explicit Header -> Body -> Latch -> Exit blocks
             let preheader_bb = l.cur_block
@@ -1328,6 +1410,22 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
         for blk in l.hir.blocks {
             if blk.term.kind == TermKind.Return && blk.term.value != NONE_U32 {
                 let rv = blk.term.value
+                let rv_ident = l.hir.places[rv.to_u64()].ident_id
+                // Detect functions returning a local object that is mutated via property assignment (e.g. `x.f = 1`)
+                for mins in l.hir.instrs {
+                    if mins.kind == InstrKind.AssignProp && mins.op1 != NONE_U32 {
+                        let base_p = mins.op1
+                        let bdi = l.hir.places[base_p.to_u64()].def_instr
+                        if bdi != NONE_U32 && l.hir.instrs[bdi.to_u64()].kind == InstrKind.PropertyLoad && l.hir.instrs[bdi.to_u64()].op1 != NONE_U32 {
+                            base_p = l.hir.instrs[bdi.to_u64()].op1
+                        }
+                        if l.hir.places[base_p.to_u64()].ident_id == rv_ident {
+                            l.hir.is_component = true
+                            break
+                        }
+                    }
+                }
+                if l.hir.is_component { break }
                 let rdi = l.hir.places[rv.to_u64()].def_instr
                 if rdi != NONE_U32 {
                     let ri = l.hir.instrs[rdi.to_u64()]

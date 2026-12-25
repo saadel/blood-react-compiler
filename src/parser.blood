@@ -41,6 +41,7 @@ pub enum NodeKind {
     WhileStmt,
     BreakStmt,
     ContinueStmt,
+    TryStmt,
     FnDecl,
     ImportDecl,
     TypeDecl,
@@ -1571,6 +1572,53 @@ fn p_parse_stmt(mut p: Parser) -> u32 {
         let kw = p_adv(mut p)
         p_eat_semi(mut p)
         return p_add(mut p, p_blank(NodeKind.ContinueStmt, kw.start, kw.start + kw.len))
+    }
+    if k == TokKind.Ident && span_text(p.src, p_cur(p).start, p_cur(p).start + p_cur(p).len) == "try" {
+        let kw = p_adv(mut p)
+        if p_kind(p) == TokKind.LBrace {
+            let try_blk = p_parse_block(mut p)
+            let catch_blk = NONE_U32
+            let finally_blk = NONE_U32
+            let err_start = NONE_U32
+            let err_end = NONE_U32
+            let end = p.ast.nodes[try_blk.to_u64()].end
+            if p_kind(p) == TokKind.Ident && span_text(p.src, p_cur(p).start, p_cur(p).start + p_cur(p).len) == "catch" {
+                p_adv(mut p)
+                if p_match(mut p, TokKind.LParen) {
+                    if p_kind(p) == TokKind.Ident {
+                        let et = p_adv(mut p)
+                        err_start = et.start
+                        err_end = et.start + et.len
+                    }
+                    let depth_p: u32 = 1u32
+                    while depth_p > 0u32 && p_kind(p) != TokKind.Eof {
+                        if p_kind(p) == TokKind.LParen { depth_p = depth_p + 1u32 }
+                        else if p_kind(p) == TokKind.RParen { depth_p = depth_p - 1u32 }
+                        p_adv(mut p)
+                    }
+                }
+                if p_kind(p) == TokKind.LBrace {
+                    catch_blk = p_parse_block(mut p)
+                    end = p.ast.nodes[catch_blk.to_u64()].end
+                }
+            }
+            if p_kind(p) == TokKind.Ident && span_text(p.src, p_cur(p).start, p_cur(p).start + p_cur(p).len) == "finally" {
+                p_adv(mut p)
+                if p_kind(p) == TokKind.LBrace {
+                    finally_blk = p_parse_block(mut p)
+                    end = p.ast.nodes[finally_blk.to_u64()].end
+                }
+            }
+            let n = p_blank(NodeKind.TryStmt, kw.start, end)
+            n.a = try_blk
+            n.b = catch_blk
+            n.c = finally_blk
+            n.name_start = err_start
+            n.name_end = err_end
+            return p_add(mut p, move n)
+        }
+        // Not followed by `{`: backtrack cursor by 1 and fall through to expression
+        p.pos = p.pos - 1u64
     }
     if k == TokKind.KwFunction {
         // Nested function declaration inside component

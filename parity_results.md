@@ -6,19 +6,19 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 
 | Check | Passing | Total | Rate |
 |---|---:|---:|---:|
-| **All 4 checks** | **98** | 100 | 98.0% |
+| **All 4 checks** | **100** | 100 | 100.0% |
 | 1. Decision parity (`## Error` vs `## Code`) | 100 | 100 | 100.0% |
 | 2. Valid JS/JSX (TypeScript parser) | 100 | 100 | 100.0% |
 | 3. IR invariants (`verify_ssa` + `verify_cache_slots`) | 100 | 100 | 100.0% |
-| 4. Memoization (`const $ = _c(N)` on non-bailouts) | 83 | 85 | 97.6% |
+| 4. Memoization (`const $ = _c(N)` on non-bailouts) | 85 | 85 | 100.0% |
 
 ## By Bucket
 
 | Bucket | All 4 | Decision | Valid JS | IR | Memo |
 |---|---:|---:|---:|---:|---:|
-| `core` | 29/30 | 30/30 | 30/30 | 30/30 | 29/30 |
+| `core` | 30/30 | 30/30 | 30/30 | 30/30 | 30/30 |
 | `hooks` | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
-| `control_flow` | 19/20 | 20/20 | 20/20 | 20/20 | 19/20 |
+| `control_flow` | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
 | `alloc_scope` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
 | `bailout` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
 
@@ -67,7 +67,7 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 | `control_flow` | `for-of-simple.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `iife-inline-ternary.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `inverted-if-else.js` | code | PASS | PASS | PASS | PASS |  |
-| `control_flow` | `obj-mutated-after-if-else.js` | code | PASS | PASS | PASS | FAIL | no _c(N) emitted |
+| `control_flow` | `obj-mutated-after-if-else.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `repro-for-loop-in-try.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `repro-for-of-in-try.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `ssa-for-of.js` | code | PASS | PASS | PASS | PASS |  |
@@ -104,7 +104,7 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 | `core` | `target-flag.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `timers.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `trivial.js` | code | PASS | PASS | PASS | PASS |  |
-| `core` | `try-catch.js` | code | PASS | PASS | PASS | FAIL | no _c(N) emitted |
+| `core` | `try-catch.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `while-break.js` | code | PASS | PASS | PASS | PASS |  |
 | `hooks` | `aliased_usememo.js` | code | PASS | PASS | PASS | PASS |  |
 | `hooks` | `allow-global-mutation-unused-usecallback.js` | code | PASS | PASS | PASS | PASS |  |

@@ -418,6 +418,20 @@ const fixtures = [
     initialProps: { user: { name: "Ada" }, extras: { role: "admin" } },
     changedProps: { user: null, extras: { role: "guest" } },
   },
+  {
+    name: "obj_mutated_after_if_else",
+    category: "control",
+    source: "function makeObj(v) { \"use no memo\"; return { v }; }\nexport function MutatedDiamond({ flag }) { let x = makeObj(0); if (flag) { x = makeObj(1); } else { x = makeObj(2); } x.f = 99; return x; }",
+    initialProps: { flag: true },
+    changedProps: { flag: false },
+  },
+  {
+    name: "try_catch_memo",
+    category: "control",
+    source: "function maybeThrow(ok) { \"use no memo\"; if (!ok) throw new Error('boom'); return { ok: true }; }\nexport function SafeBox({ label }) { let x; try { x = maybeThrow(false); } catch { x = 'fallback'; } return <div>{x}:{label}</div>; }",
+    initialProps: { label: "a" },
+    changedProps: { label: "b" },
+  },
 ];
 
 function compileWithBrc(source, name, tmpDir) {

@@ -199,6 +199,12 @@ fn block_succs(term: Terminal, mut out: Vec<u32>) {
                 out.push(term.alternate)
             }
         }
+        TermKind.Try => {
+            if term.target != NONE_U32 { out.push(term.target) }
+            if term.alternate != NONE_U32 && term.alternate != term.target {
+                out.push(term.alternate)
+            }
+        }
         _ => {}
     }
 }
