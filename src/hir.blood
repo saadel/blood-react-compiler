@@ -1332,9 +1332,12 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
                 if rdi != NONE_U32 {
                     let ri = l.hir.instrs[rdi.to_u64()]
                     let eff_i = ri
-                    if ri.kind == InstrKind.StoreLocal && ri.op2 != NONE_U32 {
-                        let odi = l.hir.places[ri.op2.to_u64()].def_instr
-                        if odi != NONE_U32 { eff_i = l.hir.instrs[odi.to_u64()] }
+                    let hops: u32 = 0u32
+                    while eff_i.kind == InstrKind.StoreLocal && eff_i.op2 != NONE_U32 && hops < 6u32 {
+                        hops = hops + 1u32
+                        let odi = l.hir.places[eff_i.op2.to_u64()].def_instr
+                        if odi == NONE_U32 { break }
+                        eff_i = l.hir.instrs[odi.to_u64()]
                     }
                     if eff_i.kind == InstrKind.ObjectExpr || eff_i.kind == InstrKind.ArrayExpr {
                         l.hir.is_component = true

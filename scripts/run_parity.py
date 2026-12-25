@@ -151,6 +151,7 @@ def main() -> int:
             "valid_js": False,
             "ir_ok": ir_ok,
             "memo_ok": memo_ok,
+            "has_cache": has_cache,
             "ssa_ok": ssa_ok,
             "slots_ok": slots_ok,
             "bailed_out": bailed_out,
@@ -275,7 +276,7 @@ def main() -> int:
         if r["expected_decision"] == "code" and r["bailed_out"]:
             notes.append("unexpected bailout")
         if r["expected_decision"] == "code" and not r["memo_ok"] and not r["bailed_out"]:
-            notes.append("no _c(N) emitted")
+            notes.append("unexpected _c(N) emitted" if r["has_cache"] else "no _c(N) emitted")
         lines.append(
             f"| `{r['bucket']}` | `{r['file']}` | {r['expected_decision']} | "
             f"{mark(r['decision_ok'])} | {mark(r['valid_js'])} | {mark(r['ir_ok'])} | {mark(r['memo_ok'])} | "

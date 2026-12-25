@@ -6,19 +6,19 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 
 | Check | Passing | Total | Rate |
 |---|---:|---:|---:|
-| **All 4 checks** | **96** | 100 | 96.0% |
+| **All 4 checks** | **98** | 100 | 98.0% |
 | 1. Decision parity (`## Error` vs `## Code`) | 100 | 100 | 100.0% |
 | 2. Valid JS/JSX (TypeScript parser) | 100 | 100 | 100.0% |
 | 3. IR invariants (`verify_ssa` + `verify_cache_slots`) | 100 | 100 | 100.0% |
-| 4. Memoization (`const $ = _c(N)` on non-bailouts) | 81 | 85 | 95.3% |
+| 4. Memoization (`const $ = _c(N)` on non-bailouts) | 83 | 85 | 97.6% |
 
 ## By Bucket
 
 | Bucket | All 4 | Decision | Valid JS | IR | Memo |
 |---|---:|---:|---:|---:|---:|
-| `core` | 28/30 | 30/30 | 30/30 | 30/30 | 28/30 |
+| `core` | 29/30 | 30/30 | 30/30 | 30/30 | 29/30 |
 | `hooks` | 20/20 | 20/20 | 20/20 | 20/20 | 20/20 |
-| `control_flow` | 18/20 | 20/20 | 20/20 | 20/20 | 18/20 |
+| `control_flow` | 19/20 | 20/20 | 20/20 | 20/20 | 19/20 |
 | `alloc_scope` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
 | `bailout` | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 |
 
@@ -65,7 +65,7 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 | `control_flow` | `for-of-destructure.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `for-of-mutate.tsx` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `for-of-simple.js` | code | PASS | PASS | PASS | PASS |  |
-| `control_flow` | `iife-inline-ternary.js` | code | PASS | PASS | PASS | FAIL | no _c(N) emitted |
+| `control_flow` | `iife-inline-ternary.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `inverted-if-else.js` | code | PASS | PASS | PASS | PASS |  |
 | `control_flow` | `obj-mutated-after-if-else.js` | code | PASS | PASS | PASS | FAIL | no _c(N) emitted |
 | `control_flow` | `repro-for-loop-in-try.js` | code | PASS | PASS | PASS | PASS |  |
@@ -91,7 +91,7 @@ Tested against **100 real fixtures** from `facebook/react` (`compiler/packages/b
 | `core` | `issue852.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `method-call.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `reassignment.js` | code | PASS | PASS | PASS | PASS |  |
-| `core` | `simple-alias.js` | code | PASS | PASS | PASS | FAIL | no _c(N) emitted |
+| `core` | `simple-alias.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `simple-scope.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `simple.js` | code | PASS | PASS | PASS | PASS |  |
 | `core` | `ssa-for.js` | code | PASS | PASS | PASS | PASS |  |

@@ -352,6 +352,42 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                 }
             }
         }
+        // Immediately-invoked arrow functions (IIFEs) never escape; don't allocate a cache slot for them.
+        if ins.kind == InstrKind.ArrowFn && ins.lvalue != NONE_U32 {
+            let fn_p = ins.lvalue
+            let called = false
+            let escaped = false
+            for oi in hir.instrs {
+                if oi.kind == InstrKind.CallExpr && oi.op1 == fn_p {
+                    called = true
+                } else {
+                    if oi.op1 == fn_p || oi.op2 == fn_p || oi.op3 == fn_p {
+                        escaped = true
+                        break
+                    }
+                    let ak = oi.list_start
+                    while ak < oi.list_start + oi.list_len {
+                        if ak.to_u64() < hir.arg_places.len() && hir.arg_places[ak.to_u64()] == fn_p {
+                            escaped = true
+                            break
+                        }
+                        ak = ak + 1u32
+                    }
+                    if escaped { break }
+                }
+            }
+            if !escaped {
+                for bchk in hir.blocks {
+                    if bchk.term.value == fn_p {
+                        escaped = true
+                        break
+                    }
+                }
+            }
+            if called && !escaped {
+                hir.instrs[ii].allocates = false
+            }
+        }
         if is_alloc_instr(ins) && ins.lvalue != NONE_U32 {
             hir.places[ins.lvalue.to_u64()].mutable = true
         }

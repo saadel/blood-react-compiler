@@ -2,7 +2,7 @@
 
 An auto-memoizing TSX/JSX compiler written in [Blood](https://blood-lang.org).
 
-**1.0 MB** native binary · **73 KB** gzipped WASM (`imports: []`) · **96/100** official Meta fixtures · **25/25** runtime execution parity
+**1.0 MB** native binary · **73 KB** gzipped WASM (`imports: []`) · **98/100** official Meta fixtures · **25/25** runtime execution parity
 
 [**Live Playground**](https://saadel.dev/brc/) · [**Vite Plugin**](#vite-plugin) · [**Benchmarks**](#benchmarks) · [**Parity**](#parity)
 
@@ -78,11 +78,11 @@ Fetched from `facebook/react` via [scripts/fetch_official_fixtures.py](scripts/f
 
 | Check | Passing |
 |---|---:|
-| **All 4 checks** | **96 / 100** |
+| **All 4 checks** | **98 / 100** |
 | Decision parity (`## Error` vs `## Code`) | **100 / 100** |
 | Valid JS/JSX (TypeScript parser) | **100 / 100** |
 | IR invariants (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
-| Memoization parity (matches Meta's `_c(N)` decision) | **81 / 85** |
+| Memoization parity (matches Meta's `_c(N)` decision) | **83 / 85** |
 
 ### Runtime Execution Parity
 
