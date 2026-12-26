@@ -249,7 +249,7 @@
   <header>
     <div class="brand">
       <h1>brc</h1>
-      <span class="tag">React Compiler in Blood · 266 KB WASM (91 KB gz) · 0 imports · 96/100 parity</span>
+      <span class="tag">React Compiler in Blood · 196 KB WASM (75 KB gz) · 0 imports · 100/100 parity</span>
     </div>
     <div class="controls">
       <select id="preset" aria-label="Example component"></select>
@@ -532,7 +532,7 @@ export function Broken({ flag }) {
 
     (async () => {
       try {
-        const wasmUrl = new URL("brc.wasm", document.baseURI).href + "?v=0.5.0";
+        const wasmUrl = new URL("brc.wasm", document.baseURI).href + "?v=0.5.0-blood24";
         const res = await fetch(wasmUrl);
         const bytes = await res.arrayBuffer();
         const { instance } = await WebAssembly.instantiate(bytes, {});
