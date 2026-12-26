@@ -70,8 +70,7 @@ fn out_path_for(input_root: str, file_path: str, out_dir: str) -> str {
 pub fn compile_path_to_fs(
     input_path: str,
     out_dir: Option<str>,
-    dump_hir: bool,
-    dump_scopes: bool,
+    opts: CompileOptions,
 ) -> (Vec<CompileOutput>, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let files = Vec.new<str>()
     collect_react_files(input_path, mut files)?
@@ -84,7 +83,7 @@ pub fn compile_path_to_fs(
 
     for f in move files {
         let src = std.sys.Fs.read_text(f)?
-        let res = compile_source(src, dump_hir, dump_scopes)
+        let res = compile_source(src, opts)
         if out_dir is .Some(dir) {
             let dest = out_path_for(input_path, f, dir)
             let parent = std.path.parent(dest) ?? ""
@@ -102,7 +101,7 @@ pub fn compile_path_to_fs(
 }
 
 fn write_line(s: str) needs { std.sys.Stdio } {
-    let b = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1u64)
     b.push_str(s)
     b.push_byte(10u8)
     try {
@@ -117,11 +116,10 @@ fn write_line(s: str) needs { std.sys.Stdio } {
 fn run_compile(
     path: str,
     out: Option<str>,
-    dump_hir: bool,
-    dump_scopes: bool,
+    opts: CompileOptions,
 ) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let pair = try {
-        compile_path_to_fs(path, out, dump_hir, dump_scopes)?
+        compile_path_to_fs(path, out, opts)?
     } catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("brc: io error")
@@ -138,9 +136,9 @@ fn run_compile(
         let i: u64 = 0u64
         while i < results.len() {
             let r = results[i]
-            if dump_hir {
+            if opts.dump_hir {
                 write_line(r.hir_json)
-            } else if dump_scopes {
+            } else if opts.dump_scopes {
                 write_line(r.scopes_json)
             } else {
                 write_line(r.code)
@@ -185,7 +183,7 @@ fn run_bench_corpus(dir: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.S
 
     let t = std.time.Timer.start()
     for s in sources {
-        let res = compile_source(s, false, false)
+        let res = compile_source(s, CompileOptions { dump_hir: false, dump_scopes: false })
         total_scopes = total_scopes + res.scope_count_total.to_u64()
         total_slots = total_slots + res.cache_slots_total.to_u64()
         total_bailouts = total_bailouts + res.bailout_count.to_u64()
@@ -220,7 +218,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     cli.run<Cli> { cmd =>
         match cmd {
             Cli.Compile { path, out, dump_hir, dump_scopes } => {
-                run_compile(path, out, dump_hir, dump_scopes)
+                run_compile(path, out, CompileOptions { dump_hir, dump_scopes })
             }
             Cli.BenchCorpus { dir } => {
                 run_bench_corpus(dir)

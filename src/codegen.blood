@@ -1404,8 +1404,14 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
     out.push_str("}\n")
 }
 
+@derive(Copy)
+pub struct CompileOptions {
+    dump_hir: bool,
+    dump_scopes: bool,
+}
+
 /// Runs the full pipeline (lex -> parse -> lower HIR -> SSA -> reactive scopes -> codegen).
-pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOutput {
+pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
     let toks = lex_all(src)
     let ast = parse(src, move toks)
 
@@ -1512,8 +1518,8 @@ pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOut
         }
     }
 
-    let hir_json = if want_hir { dump_hir_json(src, compiled) } else { "" }
-    let scopes_json = if want_scopes { dump_scopes_json(src, compiled) } else { "" }
+    let hir_json = if opts.dump_hir { dump_hir_json(src, compiled) } else { "" }
+    let scopes_json = if opts.dump_scopes { dump_scopes_json(src, compiled) } else { "" }
     let fn_count = compiled.len().to_u32()
 
     CompileOutput {
@@ -1525,54 +1531,4 @@ pub fn compile_source(src: str, want_hir: bool, want_scopes: bool) -> CompileOut
         bailout_count: bailouts,
         fn_count,
     }
-}
-
-/// Checks emitted JS code to verify every `$[i]` index is strictly `< N` in the
-/// enclosing function's `const $ = _c(N);`. Returns `(ok, max_slot, cache_n)`.
-pub fn verify_cache_slots(code: str) -> bool {
-    let b: [u8] = code
-    let n = b.len()
-    let i: u64 = 0u64
-    let cur_cap: u64 = 0u64
-    let has_cap = false
-
-    while i < n {
-        // Detect `_c(` followed by digits
-        if i + 3u64 < n && b[i] == 95u8 && b[i + 1u64] == 99u8 && b[i + 2u64] == 40u8 {
-            let j = i + 3u64
-            let val: u64 = 0u64
-            let digits = false
-            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
-                val = val * 10u64 + (b[j] - 48u8).to_u64()
-                j = j + 1u64
-                digits = true
-            }
-            if digits && j < n && b[j] == 41u8 {
-                cur_cap = val
-                has_cap = true
-                i = j + 1u64
-                continue
-            }
-        }
-        // Detect `$[` followed by digits `]`
-        if i + 2u64 < n && b[i] == 36u8 && b[i + 1u64] == 91u8 {
-            let j = i + 2u64
-            let idx: u64 = 0u64
-            let digits = false
-            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
-                idx = idx * 10u64 + (b[j] - 48u8).to_u64()
-                j = j + 1u64
-                digits = true
-            }
-            if digits && j < n && b[j] == 93u8 {
-                if !has_cap || idx >= cur_cap {
-                    return false
-                }
-                i = j + 1u64
-                continue
-            }
-        }
-        i = i + 1u64
-    }
-    true
 }

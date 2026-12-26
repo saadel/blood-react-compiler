@@ -32,7 +32,7 @@ pub fn bench_full_compile(mut b: std.perf.Bencher) -> u64 {
     let src = bench_sample_source()
     let acc: u64 = 0u64
     while b.step() {
-        let res = compile_source(src, false, false)
+        let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: false })
         acc = acc.wrapping_add(res.code.len())
     }
     acc

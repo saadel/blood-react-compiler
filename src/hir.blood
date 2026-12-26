@@ -232,7 +232,7 @@ pub struct HirFn {
     // ArrowFn AST node index -> free variable places (same order as instr list_start..list_len)
 }
 
-pub fn HirFn.new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_hk: bool, viol: bool, vcode: u8) -> HirFn {
+priv fn hir_fn_new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, is_hk: bool, viol: bool, vcode: u8) -> HirFn {
     HirFn {
         fn_idx,
         name_start,
@@ -1310,7 +1310,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
 
 pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
     let fi = ast.fns[fn_idx.to_u64()]
-    let hir = HirFn.new(fn_idx, fi.name_start, fi.name_end, fi.is_component, fi.is_hook, fi.hook_violation, fi.violation_code)
+    let hir = hir_fn_new(fn_idx, fi.name_start, fi.name_end, fi.is_component, fi.is_hook, fi.hook_violation, fi.violation_code)
     let entry = hir_new_block(mut hir)
     let l = Lowerer {
         src,

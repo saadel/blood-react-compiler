@@ -1,5 +1,55 @@
 namespace brc
 
+/// Checks emitted JS code to verify every `$[i]` index is strictly `< N` in the
+/// enclosing function's `const $ = _c(N);`.
+priv fn verify_cache_slots(code: str) -> bool {
+    let b: [u8] = code
+    let n = b.len()
+    let i: u64 = 0u64
+    let cur_cap: u64 = 0u64
+    let has_cap = false
+
+    while i < n {
+        // Detect `_c(` followed by digits
+        if i + 3u64 < n && b[i] == 95u8 && b[i + 1u64] == 99u8 && b[i + 2u64] == 40u8 {
+            let j = i + 3u64
+            let val: u64 = 0u64
+            let digits = false
+            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
+                val = val * 10u64 + (b[j] - 48u8).to_u64()
+                j = j + 1u64
+                digits = true
+            }
+            if digits && j < n && b[j] == 41u8 {
+                cur_cap = val
+                has_cap = true
+                i = j + 1u64
+                continue
+            }
+        }
+        // Detect `$[` followed by digits `]`
+        if i + 2u64 < n && b[i] == 36u8 && b[i + 1u64] == 91u8 {
+            let j = i + 2u64
+            let idx: u64 = 0u64
+            let digits = false
+            while j < n && b[j] >= 48u8 && b[j] <= 57u8 {
+                idx = idx * 10u64 + (b[j] - 48u8).to_u64()
+                j = j + 1u64
+                digits = true
+            }
+            if digits && j < n && b[j] == 93u8 {
+                if !has_cap || idx >= cur_cap {
+                    return false
+                }
+                i = j + 1u64
+                continue
+            }
+        }
+        i = i + 1u64
+    }
+    true
+}
+
 test "parser: tsx component, destructuring, and ts stripping" {
     let src = "import type { ReactNode } from \"react\";\ntype P = { name: string; count?: number };\nexport function Card({ name, count = 0 }: P): JSX.Element { const label = name as string; return <div>{label}: {count}</div>; }"
     let toks = lex_all(src)
@@ -59,7 +109,7 @@ test "reactive: infers scopes, merges identical deps, prunes non-alloc" {
 
 test "codegen: emits runtime import, _c(N), cache checks, and sentinel" {
     let src = "export function Hello({ name }) { return <div>Hi {name}</div>; }"
-    let res = compile_source(src, true, true)
+    let res = compile_source(src, CompileOptions { dump_hir: true, dump_scopes: true })
     assert res.code.contains("import { c as _c } from \"react/compiler-runtime\";")
     assert res.code.contains("const $ = _c(")
     assert res.code.contains("$[0] !== name")
@@ -69,14 +119,14 @@ test "codegen: emits runtime import, _c(N), cache checks, and sentinel" {
     assert res.scopes_json.contains("\"scopes\"")
 
     let static_src = "export function Banner() { return <div>Static</div>; }"
-    let sres = compile_source(static_src, false, false)
+    let sres = compile_source(static_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert sres.code.contains("Symbol.for(\"react.memo_cache_sentinel\")")
     assert verify_cache_slots(sres.code)
 }
 
 test "codegen: bailout preserves component with comment" {
     let src = "export function Bad({ ok }) { if (ok) { useState(0); } return <div />; }"
-    let res = compile_source(src, false, true)
+    let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: true })
     assert res.bailout_count == 1u32
     assert res.code.contains("brc bailout")
     assert res.scopes_json.contains("\"hook_violation\":true")
@@ -84,48 +134,48 @@ test "codegen: bailout preserves component with comment" {
 
 test "useMemo and useCallback unwrapping and safety fallbacks" {
     let um_src = "import { useMemo } from \"react\";\nexport function FilteredSum({ items, factor }) { const total = useMemo(() => items.length * factor, [items, factor]); return <div>Total: {total}</div>; }"
-    let um_res = compile_source(um_src, false, false)
+    let um_res = compile_source(um_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !um_res.code.contains("useMemo(")
     assert um_res.code.contains("const $ = _c(")
     assert verify_cache_slots(um_res.code)
 
     let um_blk = "export function BlockMemo({ items, factor }) { const total = useMemo(() => { const n = items.length; return n * factor; }, [items, factor]); return <div>{total}</div>; }"
-    let um_blk_res = compile_source(um_blk, false, false)
+    let um_blk_res = compile_source(um_blk, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !um_blk_res.code.contains("useMemo(")
     assert um_blk_res.code.contains("const $ = _c(")
     assert verify_cache_slots(um_blk_res.code)
 
     let r_um = "export function ReactMemo({ a, b }) { const obj = React.useMemo(() => ({ a, b }), [a, b]); return <div style={obj} />; }"
-    let r_um_res = compile_source(r_um, false, false)
+    let r_um_res = compile_source(r_um, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !r_um_res.code.contains("React.useMemo(")
     assert r_um_res.code.contains("const $ = _c(")
     assert verify_cache_slots(r_um_res.code)
 
     let uc_src = "import { useCallback } from \"react\";\nexport function SaveButton({ onSave, payload }) { const submit = useCallback(() => onSave(payload), [onSave, payload]); return <button onClick={submit}>Save</button>; }"
-    let uc_res = compile_source(uc_src, false, false)
+    let uc_res = compile_source(uc_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !uc_res.code.contains("useCallback(")
     assert uc_res.code.contains("const $ = _c(")
     assert verify_cache_slots(uc_res.code)
 
     let r_uc = "export function ReactCb({ fn, id }) { const click = React.useCallback(() => fn(id), [fn, id]); return <button onClick={click} />; }"
-    let r_uc_res = compile_source(r_uc, false, false)
+    let r_uc_res = compile_source(r_uc, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !r_uc_res.code.contains("React.useCallback(")
     assert r_uc_res.code.contains("const $ = _c(")
     assert verify_cache_slots(r_uc_res.code)
 
     // Safety fallbacks: omitted deps or multi-return / control-flow body stay wrapped
     let um_nodeps = "export function NoDeps({ x }) { const v = useMemo(() => x * 2); return <div>{v}</div>; }"
-    let um_nodeps_res = compile_source(um_nodeps, false, false)
+    let um_nodeps_res = compile_source(um_nodeps, CompileOptions { dump_hir: false, dump_scopes: false })
     assert um_nodeps_res.code.contains("useMemo(")
     assert verify_cache_slots(um_nodeps_res.code)
 
     let um_multi = "export function Multi({ x }) { const v = useMemo(() => { if (x > 0) { return x; } return 0; }, [x]); return <div>{v}</div>; }"
-    let um_multi_res = compile_source(um_multi, false, false)
+    let um_multi_res = compile_source(um_multi, CompileOptions { dump_hir: false, dump_scopes: false })
     assert um_multi_res.code.contains("useMemo(")
     assert verify_cache_slots(um_multi_res.code)
 
     let uc_nodeps = "export function CbNoDeps({ fn }) { const cb = useCallback(() => fn()); return <button onClick={cb} />; }"
-    let uc_nodeps_res = compile_source(uc_nodeps, false, false)
+    let uc_nodeps_res = compile_source(uc_nodeps, CompileOptions { dump_hir: false, dump_scopes: false })
     assert uc_nodeps_res.code.contains("useCallback(")
     assert verify_cache_slots(uc_nodeps_res.code)
 }
@@ -139,7 +189,7 @@ test "loops: for, for..of, while, and nested loop + accumulator lift into reacti
     assert verify_ssa(for_hir)
     infer_reactive_scopes(mut for_hir)
     assert for_hir.scopes.len() >= 1u64
-    let for_res = compile_source(for_src, false, false)
+    let for_res = compile_source(for_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert for_res.code.contains("const $ = _c(")
     assert for_res.code.contains("for (let i = 0;")
     assert verify_cache_slots(for_res.code)
@@ -151,7 +201,7 @@ test "loops: for, for..of, while, and nested loop + accumulator lift into reacti
     to_ssa(mut forof_hir)
     assert verify_ssa(forof_hir)
     infer_reactive_scopes(mut forof_hir)
-    let forof_res = compile_source(forof_src, false, false)
+    let forof_res = compile_source(forof_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert forof_res.code.contains("const $ = _c(")
     assert forof_res.code.contains("for (const item of items)")
     assert verify_cache_slots(forof_res.code)
@@ -170,7 +220,7 @@ test "loops: for, for..of, while, and nested loop + accumulator lift into reacti
         assert nested_hir.blocks[sc.block_id.to_u64()].loop_id == NONE_U32
     }
     assert loop_scopes == 1u32
-    let nested_res = compile_source(nested_src, false, false)
+    let nested_res = compile_source(nested_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert nested_res.code.contains("const $ = _c(")
     assert verify_cache_slots(nested_res.code)
 
@@ -180,75 +230,75 @@ test "loops: for, for..of, while, and nested loop + accumulator lift into reacti
     assert while_hir.loops.len() == 1u64
     to_ssa(mut while_hir)
     assert verify_ssa(while_hir)
-    let while_res = compile_source(while_src, false, false)
+    let while_res = compile_source(while_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert while_res.code.contains("const $ = _c(")
     assert verify_cache_slots(while_res.code)
 }
 
 test "v0.3 parity: spread calls, lowercase JSX/hook components, and Rules-of-React bailouts" {
     let spread_src = "function Component(props) { const x = makeArray(...props.a, null, ...props.b); return x; }"
-    let spread_res = compile_source(spread_src, false, false)
+    let spread_res = compile_source(spread_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert spread_res.code.contains("const $ = _c(")
     assert verify_cache_slots(spread_res.code)
 
     let lc_src = "function component(a) { let x = useMemo(() => [a], [a]); return <Foo x={x}></Foo>; }"
-    let lc_res = compile_source(lc_src, false, false)
+    let lc_res = compile_source(lc_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !lc_res.code.contains("useMemo(")
     assert lc_res.code.contains("const $ = _c(")
     assert verify_cache_slots(lc_res.code)
 
     let const_src = "function Component() { const x = 0; x = 1; }"
-    assert compile_source(const_src, false, false).bailout_count == 1u32
+    assert compile_source(const_src, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let glob_src = "function Component() { someGlobal = true; }"
-    assert compile_source(glob_src, false, false).bailout_count == 1u32
+    assert compile_source(glob_src, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let ref_src = "function Component() { const ref = useRef(); return ref.current; }"
-    assert compile_source(ref_src, false, false).bailout_count == 1u32
+    assert compile_source(ref_src, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let ref_opt = "function Component() { const ref = useRef(); return ref?.current; }"
-    assert compile_source(ref_opt, false, false).bailout_count == 1u32
+    assert compile_source(ref_opt, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let prop_hook = "function Component() { const x = Foo.useFoo; return x(); }"
-    assert compile_source(prop_hook, false, false).bailout_count == 1u32
+    assert compile_source(prop_hook, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let ctx_mut = "function Component(props) { const ctx = useContext(C); ctx.value = props.v; return ctx.value; }"
-    assert compile_source(ctx_mut, false, false).bailout_count == 1u32
+    assert compile_source(ctx_mut, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 
     let alias_mut = "function Foo() { const [state, setState] = useState({ a: {} }); const a = state.a; a.x = 1; return state; }"
-    assert compile_source(alias_mut, false, false).bailout_count == 1u32
+    assert compile_source(alias_mut, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
 }
 
 test "v0.4 directives: use no memo and use memo (file and function level)" {
     // File-level "use no memo" (double and single quotes): whole file passthrough.
     let file_dq = "\"use no memo\";\nexport function A({ x }) { return <div>{x}</div>; }"
-    let fdq = compile_source(file_dq, false, false)
+    let fdq = compile_source(file_dq, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !fdq.code.contains("_c(")
     assert fdq.code.contains("use no memo")
     assert fdq.code.contains("<div>{x}</div>")
 
     let file_sq = "'use no memo';\nexport function A({ x }) { return <div>{x}</div>; }\nexport function B({ y }) { return <span>{y}</span>; }"
-    let fsq = compile_source(file_sq, false, false)
+    let fsq = compile_source(file_sq, CompileOptions { dump_hir: false, dump_scopes: false })
     assert !fsq.code.contains("_c(")
     assert fsq.bailout_count == 0u32
 
     // Function-level "use no memo" bails out that function only; sibling still compiles.
     let fn_src = "export function OptOut({ x }) { \"use no memo\"; return <div>{x}</div>; }\nexport function Sibling({ y }) { return <span>{y}</span>; }"
-    let fn_res = compile_source(fn_src, false, false)
+    let fn_res = compile_source(fn_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert fn_res.code.contains("export function OptOut({ x }) { \"use no memo\"; return <div>{x}</div>; }")
     assert fn_res.code.contains("export function Sibling({ y }) {")
     assert fn_res.code.contains("const $ = _c(")
     assert verify_cache_slots(fn_res.code)
     // Arrow component with function-level single-quoted directive.
     let arrow_src = "export const Skip = ({ x }) => { 'use no memo'; return <b>{x}</b>; };\nexport const Keep = ({ y }) => { return <i>{y}</i>; };"
-    let arrow_res = compile_source(arrow_src, false, false)
+    let arrow_res = compile_source(arrow_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert arrow_res.code.contains("'use no memo'")
     assert arrow_res.code.contains("const $ = _c(")
     assert verify_cache_slots(arrow_res.code)
 
     // "use memo" forces memoization and preserves the directive.
     let use_src = "function helper(props) { 'use memo'; let x = [props.foo]; return <div x={x}>hi</div>; }"
-    let use_res = compile_source(use_src, false, false)
+    let use_res = compile_source(use_src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert use_res.code.contains("\"use memo\";")
     assert use_res.code.contains("const $ = _c(")
     assert verify_cache_slots(use_res.code)
@@ -261,7 +311,7 @@ test "memfs: batch compile_path_to_fs is deterministic and isolated" {
         std.sys.write_text("/in/nested/B.jsx", "export function B({ y }) { const o = { y }; return <span style={o} />; }")?
         std.sys.write_text("/in/ignore.txt", "not react")?
 
-        let pair = compile_path_to_fs("/in", .Some("/out"), true, true)?
+        let pair = compile_path_to_fs("/in", .Some("/out"), CompileOptions { dump_hir: true, dump_scopes: true })?
         let results = pair.0
         let paths = pair.1
         assert results.len() == 2u64
@@ -279,7 +329,7 @@ test "memfs: compile_path_to_fs dumps json without writing files" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/src")?
         std.sys.write_text("/src/Widget.tsx", "export function Widget({ title }) { const h = <h1>{title}</h1>; return <div>{h}</div>; }")?
-        let pair = compile_path_to_fs("/src/Widget.tsx", .None, true, true)?
+        let pair = compile_path_to_fs("/src/Widget.tsx", .None, CompileOptions { dump_hir: true, dump_scopes: true })?
         assert pair.0.len() == 1u64
         assert pair.0[0].hir_json.contains("\"Widget\"")
         assert pair.0[0].scopes_json.contains("\"deps\"")
@@ -304,7 +354,7 @@ test "fixtures: all 26 representative cases compile with valid SSA and slots" {
                 infer_reactive_scopes(mut hir)
                 fi = fi + 1u64
             }
-            let res = compile_source(src, false, false)
+            let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: false })
             assert verify_cache_slots(res.code)
             total_scopes = total_scopes + res.scope_count_total.to_u64()
             if res.bailout_count > 0u32 { saw_bailout = true }
@@ -389,7 +439,7 @@ test "property: random generated components keep SSA and cache slots valid" (see
     to_ssa(mut hir)
     assert verify_ssa(hir)
     infer_reactive_scopes(mut hir)
-    let res = compile_source(src, false, false)
+    let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert verify_cache_slots(res.code)
 }
 
@@ -402,7 +452,7 @@ test "diamond: object mutated after if/else lifts into single reactive scope" {
     assert verify_ssa(hir)
     infer_reactive_scopes(mut hir)
     assert hir.cache_size > 0u32
-    let res = compile_source(src, false, false)
+    let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert res.code.contains("const $ = _c(")
     assert verify_cache_slots(res.code)
 }
@@ -416,7 +466,7 @@ test "try/catch: lowers CFG, verifies SSA, and memoizes try body" {
     assert verify_ssa(hir)
     infer_reactive_scopes(mut hir)
     assert hir.cache_size > 0u32
-    let res = compile_source(src, false, false)
+    let res = compile_source(src, CompileOptions { dump_hir: false, dump_scopes: false })
     assert res.code.contains("try {")
     assert res.code.contains("catch {")
     assert res.code.contains("const $ = _c(")
