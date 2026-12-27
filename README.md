@@ -66,7 +66,7 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 |---|---|---:|---:|---:|---|
 | `babel-plugin-react-compiler` (Node 22) | Full production React Compiler | **5,523.6 ms** | 9.206 | 322.5 MiB | 15 MB `node_modules` |
 | `oxc-transform-react` (Rust, `--release`) | TS + JSX transform (no memoization) | **20.3 ms** | 0.034 | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.24, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **23.7 ms** | 0.040 | 5.0 MiB | **1.05 MB** bin / **75 KB** gz WASM |
+| **`brc`** (Blood 0.0.25, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **23.3 ms** | 0.039 | 5.0 MiB | **1.05 MB** bin / **75 KB** gz WASM |
 
 *`oxc-transform-react` does not perform auto-memoization and is included as a native Rust TSX/JSX baseline.*
 
