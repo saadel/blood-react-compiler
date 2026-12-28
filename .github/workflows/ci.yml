@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Blood 0.0.25
+        run: |
+          mkdir -p "$HOME/.blood/bin" "$HOME/.blood/toolchains/v0.0.25"
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz \
+            | tar -xz -C "$HOME/.blood/toolchains/v0.0.25" --strip-components=1
+          ln -sf "$HOME/.blood/toolchains/v0.0.25/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Typecheck, lint, and unit tests
+        run: |
+          blood check --all-errors
+          blood lint
+          blood test
+
+      - name: Build native release binary
+        run: blood build brc.main -o brc --release
+
+      - name: Runtime execution parity
+        run: node scripts/run_runtime_parity.mjs
+
+      - name: Official Meta parity suite
+        run: |
+          npm install --no-save typescript
+          python3 scripts/run_parity.py
+
+      - name: Vite plugin tests
+        run: node vite-plugin-brc/test.mjs

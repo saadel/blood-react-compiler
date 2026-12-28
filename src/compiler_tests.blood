@@ -472,3 +472,37 @@ test "try/catch: lowers CFG, verifies SSA, and memoizes try body" {
     assert res.code.contains("const $ = _c(")
     assert verify_cache_slots(res.code)
 }
+
+test "syntax & control flow: regex literals, tagged templates, do/while, and switch" {
+    let re_src = "export function Clean({ text }) { const s = text.replace(/\\s+/gi, \"-\"); return <span>{s}</span>; }"
+    let re_res = compile_source(re_src, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert re_res.code.contains("/\\s+/gi")
+    assert re_res.code.contains("const $ = _c(")
+    assert verify_cache_slots(re_res.code)
+
+    let tt_src = "export function Styled({ color }) { const cls = css`color: $${color};`; return <div className={cls} />; }"
+    let tt_res = compile_source(tt_src, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert tt_res.code.contains("css`color: $${color};`")
+    assert verify_cache_slots(tt_res.code)
+
+    let do_src = "export function Retry({ n }) { let i = 0; do { i = i + 1; } while (i < n); return <span>{i}</span>; }"
+    let do_ast = parse(do_src, lex_all(do_src))
+    let do_hir = lower_fn(do_src, do_ast, 0u32)
+    assert do_hir.loops.len() == 1u64
+    to_ssa(mut do_hir)
+    assert verify_ssa(do_hir)
+    let do_res = compile_source(do_src, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert do_res.code.contains("do {")
+    assert do_res.code.contains("while (i < n)")
+    assert verify_cache_slots(do_res.code)
+
+    let sw_src = "export function Badge({ kind }) { let label = \"default\"; switch (kind) { case \"ok\": label = \"OK\"; break; default: label = \"?\"; } return <span>{label}</span>; }"
+    let sw_ast = parse(sw_src, lex_all(sw_src))
+    let sw_hir = lower_fn(sw_src, sw_ast, 0u32)
+    to_ssa(mut sw_hir)
+    assert verify_ssa(sw_hir)
+    let sw_res = compile_source(sw_src, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert sw_res.code.contains("switch (kind)")
+    assert sw_res.code.contains("case \"ok\":")
+    assert verify_cache_slots(sw_res.code)
+}

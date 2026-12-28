@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_WASM = fileURLToPath(new URL("../playground/brc.wasm", import.meta.url));
+const DEFAULT_WASM = fileURLToPath(new URL("./brc.wasm", import.meta.url));
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -126,10 +126,13 @@ function createCompiler(wasmPath = DEFAULT_WASM) {
  * Zero-dependency Vite plugin powered by the freestanding Blood WASM compiler (imports: []).
  * Emits Source Map v3 with offline VLQ line mappings back to the original TSX/JSX source.
  *
- * @param {{ include?: RegExp, wasmPath?: string }} [options]
+ * @param {{ include?: RegExp, exclude?: RegExp, compilationMode?: "infer" | "annotation", wasmPath?: string }} [options]
  */
 export default function brc(options = {}) {
   const include = options.include ?? /\.[jt]sx$/;
+  const exclude = options.exclude ?? /node_modules/;
+  const compilationMode = options.compilationMode ?? "infer";
+  const directiveRe = /["']use memo["']/;
   let compile = null;
 
   return {
@@ -140,7 +143,8 @@ export default function brc(options = {}) {
     },
     transform(code, id) {
       const cleanId = id.split("?")[0];
-      if (!include.test(cleanId) || cleanId.includes("node_modules")) return null;
+      if (!include.test(cleanId) || exclude.test(cleanId)) return null;
+      if (compilationMode === "annotation" && !directiveRe.test(code)) return null;
       if (!compile) compile = createCompiler(options.wasmPath);
       const out = compile(code);
       if (out === null || out === code) return null;

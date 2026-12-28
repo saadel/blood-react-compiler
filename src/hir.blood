@@ -47,6 +47,7 @@ pub enum InstrKind {
     JsxText,
     Ternary,
     AssignProp,
+    RawStmt,
 }
 
 @derive(Copy)
@@ -143,7 +144,7 @@ pub struct Terminal {
 @derive(Copy)
 pub struct LoopRegion {
     id: u32,
-    kind: u8,          // 0 = for, 1 = for..of, 2 = while
+    kind: u8,          // 0 = for, 1 = for..of, 2 = while, 3 = do..while
     preheader_bb: u32,
     header_bb: u32,
     body_bb: u32,
@@ -651,7 +652,7 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
     let n = ast.nodes[node_id.to_u64()]
     match n.kind {
         NodeKind.Ident => l_lookup_place(mut l, n.start, n.end),
-        NodeKind.Num | NodeKind.Str | NodeKind.Template | NodeKind.Bool | NodeKind.Null | NodeKind.Undefined => {
+        NodeKind.Num | NodeKind.Str | NodeKind.Template | NodeKind.Regex | NodeKind.TaggedTemplate | NodeKind.Bool | NodeKind.Null | NodeKind.Undefined => {
             let lv = hir_new_temp(mut l.hir, l.cur_block)
             let ins = hir_blank_instr(lv, InstrKind.LoadConst)
             ins.span_start = n.start
@@ -1183,7 +1184,14 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             l.env = move saved_env
             l.cur_block = exit_bb
         }
-        NodeKind.ForStmt | NodeKind.ForOfStmt | NodeKind.WhileStmt => {
+        NodeKind.SwitchStmt => {
+            let lv = hir_new_temp(mut l.hir, l.cur_block)
+            let ins = hir_blank_instr(lv, InstrKind.RawStmt)
+            ins.span_start = n.start
+            ins.span_end = n.end
+            let _ = hir_emit(mut l.hir, l.cur_block, move ins)
+        }
+        NodeKind.ForStmt | NodeKind.ForOfStmt | NodeKind.WhileStmt | NodeKind.DoWhileStmt => {
             // Lower loop into explicit Header -> Body -> Latch -> Exit blocks
             let preheader_bb = l.cur_block
             let parent_loop = l.hir.blocks[preheader_bb.to_u64()].loop_id
@@ -1191,6 +1199,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             let loop_kind: u8 = match n.kind {
                 NodeKind.ForStmt => 0u8,
                 NodeKind.ForOfStmt => 1u8,
+                NodeKind.DoWhileStmt => 3u8,
                 _ => 2u8,
             }
             let init_start = l.hir.blocks[preheader_bb.to_u64()].instrs.len().to_u32()

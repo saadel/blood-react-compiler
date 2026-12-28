@@ -137,8 +137,8 @@ node scripts/run_runtime_parity.mjs
 `brc` v0.5 targets modern TSX/JSX components and hooks. Where it currently stops short of `babel-plugin-react-compiler`:
 
 - **Alias & effect analysis:** Intraprocedural and conservative — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook properties, hook/prop/state mutations), but does not track cross-branch alias cycles or custom library purity annotations.
-- **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while` loops, and `try`/`catch`/`finally` are lowered and memoized; `switch` and `do`/`while` are not yet lowered.
-- **JS/TS syntax:** Covers the standard functional component/hook subset, not full ECMAScript/TypeScript (classes, generators, decorators, regex literals, tagged templates).
+- **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while`/`do..while` loops, `try`/`catch`/`finally`, and `switch` (verbatim lowering) are supported.
+- **JS/TS syntax:** Covers the standard functional component/hook subset including regex literals and tagged templates, but not yet classes, generators, or decorators.
 
 ## License
 

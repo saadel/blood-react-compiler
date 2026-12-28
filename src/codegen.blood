@@ -140,6 +140,7 @@ fn instr_kind_name(k: InstrKind) -> str {
         InstrKind.JsxText => "JsxText",
         InstrKind.Ternary => "Ternary",
         InstrKind.AssignProp => "AssignProp",
+        InstrKind.RawStmt => "RawStmt",
     }
 }
 
@@ -524,6 +525,11 @@ fn em_emit_place(mut em: Emitter, pid: u32, mut out: std.bytes.Bytes, depth: u32
 fn em_emit_instr_expr(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes, depth: u32) {
     let ins = em.hir.instrs[iid.to_u64()]
     match ins.kind {
+        InstrKind.RawStmt => {
+            if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 {
+                emit_ts_stripped_slice(em.src, ins.span_start, ins.span_end, mut out)
+            }
+        }
         InstrKind.LoadConst => {
             if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 {
                 out.push_str(span_text(em.src, ins.span_start, ins.span_end))
@@ -827,6 +833,13 @@ fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut ou
     let ins = em.hir.instrs[iid.to_u64()]
     match ins.kind {
         InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.RawStmt => {
+            if ins.span_start != NONE_U32 && ins.span_end != NONE_U32 {
+                emit_indent(mut out, depth)
+                emit_ts_stripped_slice(em.src, ins.span_start, ins.span_end, mut out)
+                out.push_byte(10u8)
+            }
+        }
         InstrKind.DestructureProp => {
             // Parameter destructuring is already in the JS function signature.
             if em_is_param_destructure(em.hir, ins) {

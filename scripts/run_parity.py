@@ -222,7 +222,7 @@ def main() -> int:
 
     # Write parity_results.md
     lines = [
-        "# Official React Compiler Parity Results (`brc` v0.4)",
+        "# Official React Compiler Parity Results (`brc` v0.5)",
         "",
         f"Tested against **{total} real fixtures** from `facebook/react` (`compiler/packages/babel-plugin-react-compiler/src/__tests__/fixtures/compiler/`).",
         "",

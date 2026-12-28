@@ -3,7 +3,7 @@ namespace brc
 /// Appends every place read by instruction `ins` into `out`.
 pub fn instr_read_places(hir: HirFn, ins: HirInstr, mut out: Vec<u32>) {
     match ins.kind {
-        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText | InstrKind.RawStmt => {}
         InstrKind.LoadLocal | InstrKind.PropertyLoad | InstrKind.UnaryOp | InstrKind.PostfixOp
         | InstrKind.SpreadExpr | InstrKind.NewExpr => {
             if ins.op1 != NONE_U32 { out.push(ins.op1) }
@@ -73,7 +73,7 @@ pub fn instr_read_places(hir: HirFn, ins: HirInstr, mut out: Vec<u32>) {
 fn remap_place_in_instr(mut hir: HirFn, iid: u32, map: Vec<u32>) {
     let ins = hir.instrs[iid.to_u64()]
     match ins.kind {
-        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
+        InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText | InstrKind.RawStmt => {}
         InstrKind.LoadLocal | InstrKind.PropertyLoad | InstrKind.UnaryOp | InstrKind.PostfixOp
         | InstrKind.SpreadExpr | InstrKind.NewExpr => {
             if ins.op1 != NONE_U32 && ins.op1.to_u64() < map.len() {

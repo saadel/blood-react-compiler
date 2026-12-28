@@ -7,6 +7,7 @@ pub enum TokKind {
     Num,
     Str,
     Template,
+    Regex,
     // Keywords
     KwImport,
     KwExport,
@@ -171,6 +172,26 @@ pub struct Lexer {
     line: u32,
 }
 
+priv fn can_start_regex(prev: TokKind) -> bool {
+    match prev {
+        TokKind.Eof
+        | TokKind.LParen | TokKind.LBracket | TokKind.LBrace
+        | TokKind.Comma | TokKind.Semi | TokKind.Colon | TokKind.Question
+        | TokKind.Eq | TokKind.EqEq | TokKind.EqEqEq
+        | TokKind.BangEq | TokKind.BangEqEq
+        | TokKind.PlusEq | TokKind.MinusEq | TokKind.StarEq | TokKind.SlashEq
+        | TokKind.Plus | TokKind.Minus | TokKind.Star | TokKind.Slash | TokKind.Percent
+        | TokKind.Lt | TokKind.LtEq | TokKind.Gt | TokKind.GtEq
+        | TokKind.AmpAmp | TokKind.PipePipe | TokKind.Nullish
+        | TokKind.Amp | TokKind.Pipe | TokKind.Caret
+        | TokKind.Bang | TokKind.Tilde | TokKind.Arrow | TokKind.Spread
+        | TokKind.KwReturn | TokKind.KwCase | TokKind.KwDo | TokKind.KwElse
+        | TokKind.KwOf | TokKind.KwIn | TokKind.KwNew
+        | TokKind.KwTypeof | TokKind.KwVoid | TokKind.KwAwait => true,
+        _ => false,
+    }
+}
+
 pub fn lex_all(src: str) -> Vec<Token> {
     let bytes: [u8] = src
     let n = bytes.len()
@@ -290,6 +311,41 @@ pub fn lex_all(src: str) -> Vec<Token> {
                 }
             }
             toks.push(Token { kind: TokKind.Template, start: start.to_u32(), len: (pos - start).to_u32(), line: start_line })
+        } else if b == 47u8 && (pos + 1u64 >= n || (bytes[pos + 1u64] != 47u8 && bytes[pos + 1u64] != 42u8 && bytes[pos + 1u64] != 62u8 && bytes[pos + 1u64] != 61u8)) && (toks.len() == 0u64 || can_start_regex(toks[toks.len() - 1u64].kind)) {
+            // Try scanning a regex literal /pattern/flags on a single line.
+            let rpos = pos + 1u64
+            let in_class = false
+            let closed = false
+            while rpos < n {
+                let rc = bytes[rpos]
+                if rc == 10u8 || rc == 13u8 { break }
+                if rc == 92u8 && rpos + 1u64 < n {
+                    if bytes[rpos + 1u64] == 10u8 || bytes[rpos + 1u64] == 13u8 { break }
+                    rpos = rpos + 2u64
+                } else if rc == 91u8 {
+                    in_class = true
+                    rpos = rpos + 1u64
+                } else if rc == 93u8 {
+                    in_class = false
+                    rpos = rpos + 1u64
+                } else if rc == 47u8 && !in_class {
+                    rpos = rpos + 1u64
+                    closed = true
+                    break
+                } else {
+                    rpos = rpos + 1u64
+                }
+            }
+            if closed && rpos > pos + 2u64 {
+                while rpos < n && is_alpha(bytes[rpos]) {
+                    rpos = rpos + 1u64
+                }
+                toks.push(Token { kind: TokKind.Regex, start: pos.to_u32(), len: (rpos - pos).to_u32(), line })
+                pos = rpos
+            } else {
+                toks.push(Token { kind: TokKind.Slash, start: pos.to_u32(), len: 1u32, line })
+                pos = pos + 1u64
+            }
         } else {
             let start = pos
             let next: u8 = if pos + 1u64 < n { bytes[pos + 1u64] } else { 0u8 }
@@ -439,7 +495,7 @@ pub fn highlight_spans(src: str) -> str {
         if k == TokKind.Eof || tok.len == 0u32 { continue }
         let cls: u8 = 0u8
         match k {
-            TokKind.Str | TokKind.Template => { cls = 115u8 } // 's'
+            TokKind.Str | TokKind.Template | TokKind.Regex => { cls = 115u8 } // 's'
             TokKind.Num => { cls = 110u8 }                    // 'n'
             TokKind.Ident => {
                 let txt: view str = token_text(src, tok)
