@@ -80,17 +80,15 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 
 ## Parity
 
-### Official Meta React Compiler Suite (100 fixtures)
+### Official Meta React Compiler Suite
 
-Fetched from `facebook/react` via [scripts/fetch_official_fixtures.py](scripts/fetch_official_fixtures.py) and graded by [scripts/run_parity.py](scripts/run_parity.py) ([full scorecard](parity_results.md)):
-
-| Check | Passing |
+| Slice / Check | Passing |
 |---|---:|
-| **All 4 checks (200-fixture slice)** | **186 / 200** (`200/200` valid JS/JSX, `200/200` IR, `195/200` decision) |
-| Decision parity (`## Error` vs `## Code`) | **100 / 100** |
-| Valid JS/JSX (TypeScript parser) | **100 / 100** |
-| IR invariants (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
-| Memoization parity (matches Meta's `_c(N)` decision) | **85 / 85** |
+| **100-fixture slice: Decision parity** (`## Error` vs `## Code`) | **100 / 100** |
+| **100-fixture slice: Valid JS/JSX** (TypeScript parser) | **100 / 100** |
+| **100-fixture slice: IR invariants** (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
+| **100-fixture slice: Memoization parity** (matches Meta's `_c(N)` decision) | **85 / 85** |
+| **200-fixture slice: All 4 checks** (`200/200` valid JS, `200/200` IR, `195/200` decision) | **186 / 200** |
 
 ### Runtime Execution Parity
 
