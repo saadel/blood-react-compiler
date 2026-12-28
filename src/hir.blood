@@ -95,6 +95,76 @@ pub const HF_USE_EFFECT: u32 = 32768u32
 pub const HF_MUTATING_METHOD: u32 = 65536u32
 pub const HF_PURE_CALL: u32 = 131072u32
 pub const HF_IMPURE_CALL: u32 = 262144u32
+pub const HF_HAS_GLOBAL_ASSIGN: u32 = 524288u32
+pub const HF_USE_STATE: u32 = 1048576u32
+
+priv fn ident_eq_at(b: [u8], i: u64, nm: [u8]) -> bool {
+    let n = b.len()
+    let nlen = nm.len()
+    if i + nlen > n { return false }
+    if i > 0u64 && is_alnum(b[i - 1u64]) { return false }
+    let j: u64 = 0u64
+    while j < nlen {
+        if b[i + j] != nm[j] { return false }
+        j = j + 1u64
+    }
+    i + nlen == n || !is_alnum(b[i + nlen])
+}
+
+priv fn slice_has_ident(src: view str, name: view str) -> bool {
+    if name.len() == 0u64 { return false }
+    let b: [u8] = src
+    let nm: [u8] = name
+    let i: u64 = 0u64
+    while i + nm.len() <= b.len() {
+        if ident_eq_at(b, i, nm) { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn slice_calls_ident(src: view str, name: view str) -> bool {
+    if name.len() == 0u64 { return false }
+    let b: [u8] = src
+    let nm: [u8] = name
+    let n = b.len()
+    let nlen = nm.len()
+    let i: u64 = 0u64
+    while i + nlen < n {
+        if ident_eq_at(b, i, nm) {
+            let p = i + nlen
+            while p < n && (b[p] == 32u8 || b[p] == 9u8) { p = p + 1u64 }
+            if p < n && b[p] == 40u8 { return true }
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn slice_assigns_prop(src: view str, name: view str, prop_only: view str) -> bool {
+    if name.len() == 0u64 { return false }
+    let b: [u8] = src
+    let nm: [u8] = name
+    let pn: [u8] = prop_only
+    let n = b.len()
+    let nlen = nm.len()
+    let i: u64 = 0u64
+    while i + nlen + 2u64 < n {
+        if ident_eq_at(b, i, nm) && b[i + nlen] == 46u8 {
+            let ps = i + nlen + 1u64
+            let q = ps
+            while q < n && is_alnum(b[q]) { q = q + 1u64 }
+            if pn.len() == 0u64 || ident_eq_at(b, ps, pn) {
+                while q < n && (b[q] == 32u8 || b[q] == 9u8) { q = q + 1u64 }
+                if q < n && b[q] == 61u8 && (q + 1u64 >= n || b[q + 1u64] != 61u8) {
+                    return true
+                }
+            }
+        }
+        i = i + 1u64
+    }
+    false
+}
 
 priv fn src_has_purity_annotation(src: view str, marker: view str, name: view str) -> bool {
     if name.len() == 0u64 { return false }
@@ -893,6 +963,28 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             let flags: u32 = 0u32
             if (n.flags & FLAG_OPTIONAL) != 0u32 { flags = flags + HF_OPTIONAL }
             if has_spread_arg { flags = flags + HF_HAS_SPREAD_ARG }
+            // Reject calling a useState setter inside useMemo(() => { ... }, deps)
+            if memo_kind == 1u8 && n.c >= 1u32 {
+                let a0_id = ast.children[n.b.to_u64()]
+                if a0_id != NONE_U32 && a0_id.to_u64() < ast.nodes.len() {
+                    let a0 = ast.nodes[a0_id.to_u64()]
+                    if a0.kind == NodeKind.ArrowFn {
+                        let body_s: view str = span_text(l.src, a0.start, a0.end)
+                        for ins in l.hir.instrs {
+                            if ins.kind == InstrKind.DestructureProp && ins.op3 == 1u32 && ins.op1 != NONE_U32 && ins.op1.to_u64() < l.hir.places.len() {
+                                let hdi = l.hir.places[ins.op1.to_u64()].def_instr
+                                if hdi != NONE_U32 && (l.hir.instrs[hdi.to_u64()].flags & HF_USE_STATE) != 0u32 && ins.lvalue != NONE_U32 {
+                                    let spl = l.hir.places[ins.lvalue.to_u64()]
+                                    if slice_calls_ident(body_s, span_text(l.src, spl.name_start, spl.name_end)) {
+                                        l.hir.hook_violation = true
+                                        l.hir.violation_code = 5u8
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (n.flags & FLAG_IS_HOOK_CALL) != 0u32 {
                 flags = flags + HF_IS_HOOK
                 if memo_kind == 1u8 { flags = flags + HF_USE_MEMO }
@@ -902,9 +994,28 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
                     if cn.kind == NodeKind.Ident {
                         let cname: view str = span_text(l.src, cn.start, cn.end)
                         if cname == "useRef" { flags = flags + HF_USE_REF }
+                        else if cname == "useState" { flags = flags + HF_USE_STATE }
                         else if cname == "useEffect" { flags = flags + HF_USE_EFFECT }
                     } else if cn.kind == NodeKind.Member && span_text(l.src, cn.name_start, cn.name_end) == "useEffect" {
                         flags = flags + HF_USE_EFFECT
+                    }
+                }
+            }
+            // Reject mutating `<param>.current = ...` inside useEffect callback
+            if (flags & HF_USE_EFFECT) != 0u32 && n.c >= 1u32 {
+                let a0_id = ast.children[n.b.to_u64()]
+                if a0_id != NONE_U32 && a0_id.to_u64() < ast.nodes.len() {
+                    let a0 = ast.nodes[a0_id.to_u64()]
+                    if a0.kind == NodeKind.ArrowFn {
+                        let body_s: view str = span_text(l.src, a0.start, a0.end)
+                        for pl in l.hir.places {
+                            if pl.kind == PlaceKind.Param && pl.name_start != NONE_U32 && pl.name_end != NONE_U32 {
+                                if slice_assigns_prop(body_s, span_text(l.src, pl.name_start, pl.name_end), "current") {
+                                    l.hir.hook_violation = true
+                                    l.hir.violation_code = 5u8
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -985,10 +1096,7 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
                 }
                 i = i + 1u32
             }
-            if l_has_global_assign(l, ast, n.c, mut bound) && !l.hir.hook_violation {
-                l.hir.hook_violation = true
-                l.hir.violation_code = 7u8
-            }
+            let has_gassign = l_has_global_assign(l, ast, n.c, mut bound)
             l_collect_captures(l, ast, n.c, mut caps, mut bound)
             let ls = l.hir.arg_places.len().to_u32()
             let ll = caps.len().to_u32()
@@ -1001,6 +1109,7 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             ins.span_start = n.start
             ins.span_end = n.end
             ins.allocates = true
+            if has_gassign { ins.flags = HF_HAS_GLOBAL_ASSIGN }
             hir_emit(mut l.hir, l.cur_block, move ins)
             lv
         }
@@ -1133,10 +1242,30 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                     j = j + 1u32
                 }
             } else {
+                let instrs_before = l.hir.instrs.len()
                 let init_p = if n.c != NONE_U32 { l_lower_expr(mut l, ast, n.c) } else {
                     let u = hir_new_temp(mut l.hir, l.cur_block)
                     hir_emit(mut l.hir, l.cur_block, hir_blank_instr(u, InstrKind.LoadConst))
                     u
+                }
+                // Reject true TDZ self-reference (`const x = identity(x)`): only triggers on an
+                // actual unbound `LoadGlobal` matching the binding name (never `.x`, `{ x }`, or shadowed params).
+                if n.c != NONE_U32 && n.name_start != NONE_U32 && n.name_end != NONE_U32 {
+                    let bname: view str = span_text(l.src, n.name_start, n.name_end)
+                    if !l.env.contains_str(bname) {
+                        let ti = instrs_before
+                        while ti < l.hir.instrs.len() {
+                            let tins = l.hir.instrs[ti]
+                            if tins.kind == InstrKind.LoadGlobal && tins.span_start != NONE_U32 && tins.span_end != NONE_U32 {
+                                if span_text(l.src, tins.span_start, tins.span_end) == bname {
+                                    l.hir.hook_violation = true
+                                    l.hir.violation_code = 7u8
+                                    break
+                                }
+                            }
+                            ti = ti + 1u64
+                        }
+                    }
                 }
                 let target = l_bind_local(mut l, n.name_start, n.name_end, PlaceKind.Local)
                 let ins = hir_blank_instr(target, InstrKind.StoreLocal)
@@ -1437,6 +1566,22 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
     let i: u32 = 0u32
     while i < fi.params_len {
         let pr = ast.params[(fi.params_start + i).to_u64()]
+        // Reject default parameter value referencing an earlier parameter (`(x, y = () => x)`)
+        if pr.default_expr != NONE_U32 && pr.default_expr.to_u64() < ast.nodes.len() {
+            let dn = ast.nodes[pr.default_expr.to_u64()]
+            let ds: view str = span_text(l.src, dn.start, dn.end)
+            for pp_prev in l.hir.param_places {
+                if pp_prev.to_u64() < l.hir.places.len() {
+                    let pl_prev = l.hir.places[pp_prev.to_u64()]
+                    if pl_prev.name_start != NONE_U32 && pl_prev.name_end != NONE_U32 {
+                        if slice_has_ident(ds, span_text(l.src, pl_prev.name_start, pl_prev.name_end)) {
+                            l.hir.hook_violation = true
+                            l.hir.violation_code = 5u8
+                        }
+                    }
+                }
+            }
+        }
         if pr.kind == 0u8 || pr.kind == 3u8 {
             let p_id = l_bind_local(mut l, pr.name_start, pr.name_end, PlaceKind.Param)
             let ins = hir_blank_instr(p_id, InstrKind.LoadParam)
@@ -1505,6 +1650,13 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
     // "use memo" opts any function into memoization even if not name-detected.
     if l.hir.use_memo {
         l.hir.is_component = true
+    }
+
+    // Recognize lowercase `function component(...)` alongside PascalCase components.
+    if !l.hir.is_component && !l.hir.is_hook && fi.name_start != NONE_U32 && fi.name_end != NONE_U32 {
+        if span_text(l.src, fi.name_start, fi.name_end) == "component" {
+            l.hir.is_component = true
+        }
     }
 
     // Lowercase test/component functions that return JSX, call hooks, or return

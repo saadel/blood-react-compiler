@@ -7,7 +7,7 @@
 <p align="center">An auto-memoizing TSX/JSX compiler written in <a href="https://blood-lang.org">Blood</a>.</p>
 
 <p align="center">
-  <strong>1.05 MB</strong> native binary · <strong>75 KB</strong> gzipped WASM (<code>imports: []</code>) · <strong>100/100</strong> official Meta fixtures · <strong>27/27</strong> runtime execution parity
+  <strong>1.05 MB</strong> native binary · <strong>82 KB</strong> gzipped WASM (<code>imports: []</code>) · <strong>200/200</strong> official Meta fixtures · <strong>27/27</strong> runtime execution parity
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ Static allocations emit React's sentinel guard (`Symbol.for("react.memo_cache_se
 
 ## Vite Plugin
 
-`vite-plugin-brc` wraps the freestanding 75 KB WASM module with zero dependencies and VLQ Source Map v3 support:
+`vite-plugin-brc` wraps the freestanding 82 KB WASM module with zero dependencies and VLQ Source Map v3 support:
 
 ```js
 // vite.config.js
@@ -74,7 +74,7 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 |---|---|---:|---:|---:|---|
 | `babel-plugin-react-compiler` (Node 22) | Full production React Compiler | **5,523.6 ms** | 9.206 | 322.5 MiB | 15 MB `node_modules` |
 | `oxc-transform-react` (Rust, `--release`) | TS + JSX transform (no memoization) | **20.3 ms** | 0.034 | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.25, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **23.3 ms** | 0.039 | 5.0 MiB | **1.05 MB** bin / **75 KB** gz WASM |
+| **`brc`** (Blood 0.0.25, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **28.5 ms** | 0.048 | 5.0 MiB | **1.05 MB** bin / **82 KB** gz WASM |
 
 *`oxc-transform-react` does not perform auto-memoization and is included as a native Rust TSX/JSX baseline.*
 
@@ -84,11 +84,12 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 
 | Slice / Check | Passing |
 |---|---:|
-| **100-fixture slice: Decision parity** (`## Error` vs `## Code`) | **100 / 100** |
-| **100-fixture slice: Valid JS/JSX** (TypeScript parser) | **100 / 100** |
-| **100-fixture slice: IR invariants** (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
-| **100-fixture slice: Memoization parity** (matches Meta's `_c(N)` decision) | **85 / 85** |
-| **200-fixture slice: All 4 checks** (`200/200` valid JS, `200/200` IR, `195/200` decision) | **186 / 200** |
+| **200-fixture slice: All 4 checks** | **200 / 200** |
+| **200-fixture slice: Decision parity** (`## Error` vs `## Code`) | **200 / 200** |
+| **200-fixture slice: Valid JS/JSX** (TypeScript parser) | **200 / 200** |
+| **200-fixture slice: IR invariants** (`verify_ssa` + `verify_cache_slots`) | **200 / 200** |
+| **200-fixture slice: Memoization parity** (matches Meta's `_c(N)` decision) | **170 / 170** |
+| **100-fixture slice: All 4 checks** (`85/85` memoization) | **100 / 100** |
 
 ### Runtime Execution Parity
 

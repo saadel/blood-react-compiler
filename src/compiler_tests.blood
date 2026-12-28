@@ -556,3 +556,51 @@ test "phi-cycle alias worklist and @brc-pure / @brc-impure annotations" {
     assert pres.code.contains("const $ = _c(")
     assert verify_cache_slots(pres.code)
 }
+
+test "200/200 parity behaviors: decision rules and scope pruning" {
+    // 1. useState setter inside useMemo bails out
+    let set_memo = "function C({ k }) { const [v, setV] = useState(k); useMemo(() => { setV(k); }, [k]); return v; }"
+    assert compile_source(set_memo, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+
+    // 2. param.current mutation inside useEffect bails out
+    let ref_eff = "function C({ foo }) { useEffect(() => { foo.current = true; }, [foo]); }"
+    assert compile_source(ref_eff, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+
+    // 3. TDZ self-reference bails out, while object property / shadowed param do not
+    let tdz = "function useBad() { const x = identity(x); return x; }"
+    assert compile_source(tdz, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    let shadow = "function C({ items }) { const x = items.map(x => x + 1); return <div>{x}</div>; }"
+    assert compile_source(shadow, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 0u32
+
+    // 4. Default param closure referencing earlier param bails out
+    let def_p = "function C(x, y = () => x) { return y(); }"
+    assert compile_source(def_p, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+
+    // 5. Global-reassigning closure passed to hook is allowed without memoizing
+    let gh = "let b = 1; function C() { const fn = () => { b = 2; }; return useFoo(fn); }"
+    let ghr = compile_source(gh, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert ghr.bailout_count == 0u32
+    assert !ghr.code.contains("_c(")
+
+    // 6. Object literal used solely as ternary condition skips memoization
+    let ot = "function useH({ v }) { return { get() { return v; } } ? \"a\" : \"b\"; }"
+    assert !compile_source(ot, CompileOptions { dump_hir: false, dump_scopes: false }).code.contains("_c(")
+
+    // 7. Nested array/object destructuring lowers cleanly and memoizes return array
+    let dst = "function foo(a, b) { const [d, [{ e: { f }, ...g }], ...h] = a; const { l: { m: [[n], ...o] }, p } = b; return [d, f, g, h, n, o, p]; }"
+    let dstr = compile_source(dst, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert dstr.code.contains("const $ = _c(")
+    assert verify_cache_slots(dstr.code)
+
+    // 8. Reactive non-hook CallExpr directly returned from component is memoized
+    let cr = "function C(props) { const x = shallowCopy(props); console.log(x); return x; }"
+    let crr = compile_source(cr, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert crr.code.contains("const $ = _c(")
+    assert verify_cache_slots(crr.code)
+
+    // 9. Lowercase `function component()` memoizes local object allocation
+    let tfl = "function component() { let x = { t: 1 }; let p = x.t; return p; }"
+    let tflr = compile_source(tfl, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert tflr.code.contains("const $ = _c(")
+    assert verify_cache_slots(tflr.code)
+}

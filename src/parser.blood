@@ -1368,12 +1368,33 @@ fn p_parse_var_decl(mut p: Parser, export_flags: u32) -> u32 {
                     is_rest: true,
                 })
             } else {
+                let is_nested = p_kind(p) == TokKind.LBrace || p_kind(p) == TokKind.LBracket
+                if is_nested {
+                    let open_k = p_kind(p)
+                    let close_k = if open_k == TokKind.LBracket { TokKind.RBracket } else { TokKind.RBrace }
+                    p_skip_balanced(mut p, open_k, close_k)
+                    if p_match(mut p, TokKind.Eq) {
+                        let _ = p_parse_assign(mut p)
+                    }
+                    if !p_match(mut p, TokKind.Comma) { break }
+                    continue
+                }
                 let kt = p_adv(mut p)
                 let ks = kt.start
                 let ke = kt.start + kt.len
                 let ls = ks
                 let le = ke
                 if !is_arr && p_match(mut p, TokKind.Colon) {
+                    if p_kind(p) == TokKind.LBrace || p_kind(p) == TokKind.LBracket {
+                        let open_k = p_kind(p)
+                        let close_k = if open_k == TokKind.LBracket { TokKind.RBracket } else { TokKind.RBrace }
+                        p_skip_balanced(mut p, open_k, close_k)
+                        if p_match(mut p, TokKind.Eq) {
+                            let _ = p_parse_assign(mut p)
+                        }
+                        if !p_match(mut p, TokKind.Comma) { break }
+                        continue
+                    }
                     let lt = p_adv(mut p)
                     ls = lt.start
                     le = lt.start + lt.len

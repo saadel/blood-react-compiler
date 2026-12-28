@@ -211,6 +211,112 @@ fn loop_has_alloc_or_acc(hir: HirFn, lr: LoopRegion, outer_idents: Vec<u32>) -> 
     false
 }
 
+priv fn ident_escapes_return(hir: HirFn, ident_id: u32) -> bool {
+    for ub in hir.blocks {
+        if ub.term.kind == TermKind.Return && ub.term.value != NONE_U32
+            && hir.places[ub.term.value.to_u64()].ident_id == ident_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn should_keep_scope(hir: HirFn, sc: ReactiveScope, decls: Vec<u32>, hook_tainted: Set<u32>, mut reads: Vec<u32>) -> bool {
+    if sc.end_block != NONE_U32 || sc.loop_id != NONE_U32 { return true }
+    let blk_ins = hir.blocks[sc.block_id.to_u64()].instrs
+    if decls.len() == 1u64 {
+        let d0 = decls[0]
+        let d0_id = hir.places[d0.to_u64()].ident_id
+        let d0_def = hir.places[d0.to_u64()].def_instr
+        if d0_def != NONE_U32 {
+            let di = hir.instrs[d0_def.to_u64()]
+            if di.kind == InstrKind.ObjectExpr || di.kind == InstrKind.ArrayExpr {
+                if hook_tainted.contains(d0_id) { return false }
+                let used_as_test = false
+                let used_elsewhere = false
+                for ui in hir.instrs {
+                    if ui.kind == InstrKind.Ternary && ui.op1 == d0 {
+                        used_as_test = true
+                    } else {
+                        reads.clear()
+                        instr_read_places(hir, ui, mut reads)
+                        if reads.contains(d0) { used_elsewhere = true }
+                    }
+                }
+                for ub in hir.blocks {
+                    if ub.term.kind == TermKind.Return && ub.term.value == d0 { used_elsewhere = true }
+                    else if ub.term.kind == TermKind.Branch && ub.term.value == d0 { used_as_test = true }
+                }
+                if used_as_test && !used_elsewhere { return false }
+                let escapes = ident_escapes_return(hir, d0_id)
+                if !escapes {
+                    let has_non_mut_use = false
+                    for ui in hir.instrs {
+                        if ui.kind == InstrKind.PropertyLoad && ui.op1 != NONE_U32
+                            && hir.places[ui.op1.to_u64()].ident_id == d0_id
+                            && (ui.flags & HF_MUTATING_METHOD) != 0u32 {
+                            continue
+                        }
+                        if ui.kind == InstrKind.StoreLocal && ui.op2 != NONE_U32
+                            && hir.places[ui.op2.to_u64()].ident_id == d0_id {
+                            let si_id = hir.places[ui.lvalue.to_u64()].ident_id
+                            if hook_tainted.contains(si_id) { return false }
+                            if ident_escapes_return(hir, si_id) { escapes = true }
+                            for ui2 in hir.instrs {
+                                if ui2.kind == InstrKind.PropertyLoad && ui2.op1 != NONE_U32
+                                    && hir.places[ui2.op1.to_u64()].ident_id == si_id
+                                    && (ui2.flags & HF_MUTATING_METHOD) == 0u32 {
+                                    has_non_mut_use = true
+                                }
+                            }
+                            continue
+                        }
+                        if ui.kind == InstrKind.PropertyLoad || ui.kind == InstrKind.ObjectExpr || ui.kind == InstrKind.ArrayExpr || ui.kind == InstrKind.JsxElement || ui.kind == InstrKind.JsxFragment || ui.kind == InstrKind.CallExpr || ui.kind == InstrKind.AssignProp {
+                            reads.clear()
+                            instr_read_places(hir, ui, mut reads)
+                            for rp in reads {
+                                if rp != NONE_U32 && hir.places[rp.to_u64()].ident_id == d0_id {
+                                    if ui.kind == InstrKind.CallExpr && ui.op1 == rp { continue }
+                                    has_non_mut_use = true
+                                }
+                            }
+                        }
+                    }
+                    if !escapes && !has_non_mut_use { return false }
+                }
+            }
+        }
+    }
+    let ki = sc.start_idx
+    while ki <= sc.end_idx && ki.to_u64() < blk_ins.len() {
+        let kins = hir.instrs[blk_ins[ki.to_u64()].to_u64()]
+        if kins.kind == InstrKind.Ternary && kins.op1 != NONE_U32 && kins.op1.to_u64() < hir.places.len() {
+            let cdef = hir.places[kins.op1.to_u64()].def_instr
+            if cdef != NONE_U32 && is_hook_instr(hir.instrs[cdef.to_u64()]) {
+                let bd = if kins.op2 != NONE_U32 { hir.places[kins.op2.to_u64()].def_instr } else { NONE_U32 }
+                let cd = if kins.op3 != NONE_U32 { hir.places[kins.op3.to_u64()].def_instr } else { NONE_U32 }
+                if bd != NONE_U32 && cd != NONE_U32
+                    && hir.instrs[bd.to_u64()].kind == InstrKind.ObjectExpr
+                    && hir.instrs[bd.to_u64()].list_len == 0u32
+                    && hir.instrs[cd.to_u64()].kind == InstrKind.LoadConst {
+                    return false
+                }
+            }
+        }
+        if kins.kind == InstrKind.BinaryOp && kins.op1 != NONE_U32 && kins.op2 != NONE_U32 {
+            let ld = hir.places[kins.op1.to_u64()].def_instr
+            let rd = hir.places[kins.op2.to_u64()].def_instr
+            if ld != NONE_U32 && is_hook_instr(hir.instrs[ld.to_u64()])
+                && rd != NONE_U32 && hir.instrs[rd.to_u64()].kind == InstrKind.ObjectExpr
+                && hir.instrs[rd.to_u64()].list_len == 0u32 {
+                return false
+            }
+        }
+        ki = ki + 1u32
+    }
+    true
+}
+
 /// Runs reactivity inference, mutability marking, scope inference, merging, pruning,
 /// and cache slot assignment on a single HirFn in SSA form.
 pub fn infer_reactive_scopes(mut hir: HirFn) {
@@ -397,6 +503,39 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
         if vins.kind == InstrKind.CallExpr && (vins.flags & HF_IMPURE_CALL) != 0u32 {
             hir.hook_violation = true
             hir.violation_code = 5u8
+            return
+        }
+        // Passing a closure that reassigns a module-level global to a non-hook call bails out;
+        // passing it to a hook call (`useFoo(fn)`) is allowed.
+        if vins.kind == InstrKind.ArrowFn && (vins.flags & HF_HAS_GLOBAL_ASSIGN) != 0u32 && vins.lvalue != NONE_U32 {
+            let match_ids = Vec.new<u32>()
+            match_ids.push(hir.places[vins.lvalue.to_u64()].ident_id)
+            for si in hir.instrs {
+                if si.kind == InstrKind.StoreLocal && si.op2 == vins.lvalue && si.lvalue != NONE_U32 {
+                    match_ids.push(hir.places[si.lvalue.to_u64()].ident_id)
+                }
+            }
+            let passed_to_hook = false
+            let passed_to_fn = false
+            for ci_call in hir.instrs {
+                if ci_call.kind == InstrKind.CallExpr {
+                    let ai: u32 = 0u32
+                    while ai < ci_call.list_len {
+                        let ap = hir.arg_places[(ci_call.list_start + ai).to_u64()]
+                        if ap != NONE_U32 && ap.to_u64() < hir.places.len() && match_ids.contains(hir.places[ap.to_u64()].ident_id) {
+                            if (ci_call.flags & HF_IS_HOOK) != 0u32 { passed_to_hook = true }
+                            else { passed_to_fn = true }
+                        }
+                        ai = ai + 1u32
+                    }
+                }
+            }
+            if passed_to_fn || !passed_to_hook {
+                hir.hook_violation = true
+                hir.violation_code = 7u8
+                return
+            }
+            // Hook-argument closure that mutates a module global is allowed, but skipped from memoization.
             return
         }
         // Mutating props, state, context, globals, local functions, frozen values, or hook arguments
@@ -1046,6 +1185,122 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
             }
         }
         bi = bi + 1u64
+    }
+
+    // 4b. Prune non-escaping, truthy-test-only, and hook-tainted allocation scopes.
+    let hook_tainted = Set.new<u32>()
+    let taint_changed = true
+    while taint_changed {
+        taint_changed = false
+        for ti in hir.instrs {
+            if ti.kind == InstrKind.CallExpr && ti.op1 != NONE_U32 && ti.op1.to_u64() < hir.places.len() {
+                let cdi_id = hir.places[ti.op1.to_u64()].def_instr
+                if cdi_id != NONE_U32 && hir.instrs[cdi_id.to_u64()].kind == InstrKind.PropertyLoad
+                    && (hir.instrs[cdi_id.to_u64()].flags & HF_MUTATING_METHOD) != 0u32
+                    && hir.instrs[cdi_id.to_u64()].op1 != NONE_U32 {
+                    let recv_id = hir.places[hir.instrs[cdi_id.to_u64()].op1.to_u64()].ident_id
+                    if !hook_tainted.contains(recv_id) {
+                        let ai: u32 = 0u32
+                        while ai < ti.list_len {
+                            let ap = hir.arg_places[(ti.list_start + ai).to_u64()]
+                            if ap != NONE_U32 && ap.to_u64() < hir.places.len() {
+                                let apl = hir.places[ap.to_u64()]
+                                let is_hk_arg = hook_tainted.contains(apl.ident_id)
+                                if !is_hk_arg && apl.def_instr != NONE_U32 {
+                                    let adi = hir.instrs[apl.def_instr.to_u64()]
+                                    if is_hook_instr(adi) { is_hk_arg = true }
+                                }
+                                if is_hk_arg {
+                                    hook_tainted.insert(recv_id)
+                                    taint_changed = true
+                                    break
+                                }
+                            }
+                            ai = ai + 1u32
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let kept_scopes = Vec.new<ReactiveScope>()
+    let kept_deps = Vec.new<Vec<u32>>()
+    let kept_decls = Vec.new<Vec<u32>>()
+    let ksi: u64 = 0u64
+    while ksi < raw_scopes.len() {
+        let sc = raw_scopes[ksi]
+        if should_keep_scope(hir, sc, raw_decls[ksi], hook_tainted, mut reads) {
+            kept_scopes.push(sc)
+            kept_deps.push(raw_deps[ksi].clone())
+            kept_decls.push(raw_decls[ksi].clone())
+        }
+        ksi = ksi + 1u64
+    }
+    raw_scopes = move kept_scopes
+    raw_deps = move kept_deps
+    raw_decls = move kept_decls
+
+    // 4c. If a component/hook has zero scopes yet, memoize a reactive non-hook CallExpr
+    // whose result directly escapes via `return` (e.g. `shallowCopy(props)` or `fn?.(props)`).
+    if raw_scopes.len() == 0u64 {
+        for blk in hir.blocks {
+            if blk.term.kind == TermKind.Return && blk.term.value != NONE_U32 {
+                let rv_id = hir.places[blk.term.value.to_u64()].ident_id
+                let b_ins = blk.instrs
+                let idx: u64 = 0u64
+                while idx < b_ins.len() {
+                    let iid = b_ins[idx]
+                    let ins = hir.instrs[iid.to_u64()]
+                    if ins.kind == InstrKind.CallExpr && (ins.flags & HF_IS_HOOK) == 0u32 && ins.lvalue != NONE_U32 {
+                        let pl = hir.places[ins.lvalue.to_u64()]
+                        let matches_ret = pl.ident_id == rv_id
+                        if !matches_ret {
+                            for si in hir.instrs {
+                                if si.kind == InstrKind.StoreLocal && si.op2 == ins.lvalue && si.lvalue != NONE_U32
+                                    && hir.places[si.lvalue.to_u64()].ident_id == rv_id {
+                                    matches_ret = true
+                                    break
+                                }
+                            }
+                        }
+                        if matches_ret && pl.reactive {
+                            let cdeps = Vec.new<u32>()
+                            reads.clear()
+                            instr_read_places(hir, ins, mut reads)
+                            for rp in reads {
+                                if is_cacheable_dep(hir, rp) && !cdeps.contains(rp) {
+                                    cdeps.push(rp)
+                                }
+                            }
+                            let cdecls = Vec.new<u32>()
+                            cdecls.push(ins.lvalue)
+                            let end_i = idx.to_u32()
+                            raw_scopes.push(ReactiveScope {
+                                id: 0u32,
+                                block_id: blk.id,
+                                start_idx: idx.to_u32(),
+                                end_idx: end_i,
+                                deps_start: 0u32,
+                                deps_len: 0u32,
+                                decls_start: 0u32,
+                                decls_len: 0u32,
+                                dep_slot_base: 0u32,
+                                decl_slot_base: 0u32,
+                                loop_id: NONE_U32,
+                                end_block: NONE_U32,
+                                end_instr: NONE_U32,
+                            })
+                            raw_deps.push(move cdeps)
+                            raw_decls.push(move cdecls)
+                            break
+                        }
+                    }
+                    idx = idx + 1u64
+                }
+                if raw_scopes.len() > 0u64 { break }
+            }
+        }
     }
 
     // 5. Assign cache slots $[0..N-1] and stamp instr.scope_id
