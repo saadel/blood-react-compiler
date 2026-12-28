@@ -2000,12 +2000,26 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
 
 pub fn parse(src: str, move toks: Vec<Token>) -> Ast {
     let bytes: [u8] = src
+    let nt = toks.len()
+    let ast = Ast {
+        nodes: Vec.with_capacity<Node>(nt / 2u64 + 8u64),
+        children: Vec.with_capacity<u32>(nt / 4u64 + 8u64),
+        params: Vec.with_capacity<Param>(8u64),
+        pat_props: Vec.with_capacity<PatProp>(8u64),
+        obj_entries: Vec.with_capacity<ObjEntry>(8u64),
+        jsx_attrs: Vec.with_capacity<JsxAttr>(16u64),
+        top_stmts: Vec.with_capacity<u32>(8u64),
+        fns: Vec.with_capacity<FnInfo>(4u64),
+        has_compiler_runtime_import: false,
+        file_no_memo: false,
+        file_use_memo: false,
+    }
     let p = Parser {
         src: src,
         bytes,
         toks: move toks,
         pos: 0u64,
-        ast: Ast.new(),
+        ast: move ast,
         in_cond: 0u32,
         in_loop: 0u32,
         in_nested_fn: 0u32,

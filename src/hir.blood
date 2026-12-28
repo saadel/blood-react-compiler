@@ -355,13 +355,13 @@ priv fn hir_fn_new(fn_idx: u32, name_start: u32, name_end: u32, is_comp: bool, i
         no_memo: false,
         use_memo: false,
         violation_code: vcode,
-        blocks: Vec.new<BasicBlock>(),
-        instrs: Vec.new<HirInstr>(),
-        places: Vec.new<Place>(),
-        arg_places: Vec.new<u32>(),
-        obj_items: Vec.new<HirObjItem>(),
-        jsx_attrs: Vec.new<HirJsxAttr>(),
-        jsx_children: Vec.new<u32>(),
+        blocks: Vec.with_capacity<BasicBlock>(4u64),
+        instrs: Vec.with_capacity<HirInstr>(32u64),
+        places: Vec.with_capacity<Place>(48u64),
+        arg_places: Vec.with_capacity<u32>(16u64),
+        obj_items: Vec.with_capacity<HirObjItem>(8u64),
+        jsx_attrs: Vec.with_capacity<HirJsxAttr>(16u64),
+        jsx_children: Vec.with_capacity<u32>(16u64),
         scopes: Vec.new<ReactiveScope>(),
         scope_deps: Vec.new<u32>(),
         scope_decls: Vec.new<u32>(),
@@ -379,7 +379,7 @@ pub fn hir_new_block(mut h: HirFn) -> u32 {
     h.blocks.push(BasicBlock {
         id,
         phis: Vec.new<PhiNode>(),
-        instrs: Vec.new<u32>(),
+        instrs: Vec.with_capacity<u32>(16u64),
         term: Terminal { kind: TermKind.Unreachable, target: NONE_U32, alternate: NONE_U32, fallthrough: NONE_U32, value: NONE_U32 },
         preds: Vec.new<u32>(),
         idom: NONE_U32,
@@ -468,6 +468,7 @@ struct Lowerer {
     hir: HirFn,
     cur_block: u32,
     env: Map<str, u32>, // local name -> current place_id
+    has_purity: bool,
 }
 
 fn l_intern_ident(mut l: Lowerer, move name: str) -> u32 {
@@ -478,15 +479,10 @@ fn l_intern_ident(mut l: Lowerer, move name: str) -> u32 {
 }
 
 fn l_bind_local(mut l: Lowerer, ns: u32, ne: u32, kind: PlaceKind) -> u32 {
-    let name: view str = span_text(l.src, ns, ne)
-    let owned = name.to_owned()
-    let existing = l.env.lookup(owned)
-    let iid = match existing {
+    let owned = span_text(l.src, ns, ne).to_owned()
+    let iid = match l.env.lookup_str(owned) {
         .Some(ep) => l.hir.places[ep.to_u64()].ident_id,
-        .None => {
-            let ic = owned.clone()
-            l_intern_ident(mut l, move ic)
-        },
+        .None => l_intern_ident(mut l, owned.clone()),
     }
     let pid = hir_new_named_place(mut l.hir, iid, ns, ne, kind, l.cur_block)
     l.env.insert(move owned, pid)
@@ -495,10 +491,11 @@ fn l_bind_local(mut l: Lowerer, ns: u32, ne: u32, kind: PlaceKind) -> u32 {
 
 fn l_lookup_place(mut l: Lowerer, ns: u32, ne: u32) -> u32 {
     let name: view str = span_text(l.src, ns, ne)
-    match l.env.lookup(name.to_owned()) {
+    match l.env.lookup_str(name) {
         .Some(pid) => pid,
         .None => {
             // Global reference (not locally defined)
+            let is_hk = is_hook_name(name)
             let lv = hir_new_temp(mut l.hir, l.cur_block)
             l.hir.places[lv.to_u64()].kind = PlaceKind.Global
             l.hir.places[lv.to_u64()].name_start = ns
@@ -506,7 +503,7 @@ fn l_lookup_place(mut l: Lowerer, ns: u32, ne: u32) -> u32 {
             let ins = hir_blank_instr(lv, InstrKind.LoadGlobal)
             ins.span_start = ns
             ins.span_end = ne
-            if is_hook_name(span_text(l.src, ns, ne)) { ins.flags = HF_PROP_HOOK }
+            if is_hk { ins.flags = HF_PROP_HOOK }
             hir_emit(mut l.hir, l.cur_block, move ins)
             lv
         }
@@ -1019,11 +1016,13 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
                     }
                 }
             }
-            let callee_n = ast.nodes[n.a.to_u64()]
-            if callee_n.kind == NodeKind.Ident {
-                let cname: view str = span_text(l.src, callee_n.start, callee_n.end)
-                if src_has_purity_annotation(l.src, "@brc-pure", cname) { flags = flags + HF_PURE_CALL }
-                if src_has_purity_annotation(l.src, "@brc-impure", cname) { flags = flags + HF_IMPURE_CALL }
+            if l.has_purity {
+                let callee_n = ast.nodes[n.a.to_u64()]
+                if callee_n.kind == NodeKind.Ident {
+                    let cname: view str = span_text(l.src, callee_n.start, callee_n.end)
+                    if src_has_purity_annotation(l.src, "@brc-pure", cname) { flags = flags + HF_PURE_CALL }
+                    if src_has_purity_annotation(l.src, "@brc-impure", cname) { flags = flags + HF_IMPURE_CALL }
+                }
             }
             ins.flags = flags
             // Preserve AST node index for call fallback
@@ -1558,6 +1557,7 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
         hir: move hir,
         cur_block: entry,
         env: Map.new<str, u32>(),
+        has_purity: src.contains("@brc-"),
     }
     l.hir.no_memo = fi.no_memo
     l.hir.use_memo = fi.use_memo

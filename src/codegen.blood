@@ -1627,9 +1627,13 @@ priv fn compile_source_impl(src: str, opts: CompileOptions, want_map: bool) -> C
             total_slots = total_slots + hir.cache_size
             total_scopes = total_scopes + hir.scopes.len().to_u32()
         }
-        let nm: view str = span_text(src, fi.name_start, fi.name_end)
+        let fn_name = if opts.dump_hir || opts.dump_scopes {
+            span_text(src, fi.name_start, fi.name_end).to_owned()
+        } else {
+            ""
+        }
         compiled.push(CompiledFn {
-            name: nm.to_owned(),
+            name: move fn_name,
             is_component: fi.is_component,
             is_hook: fi.is_hook,
             hook_violation: fi.hook_violation,
@@ -1640,17 +1644,21 @@ priv fn compile_source_impl(src: str, opts: CompileOptions, want_map: bool) -> C
         fi_idx = fi_idx + 1u64
     }
 
-    let out = std.bytes.Bytes.with_capacity(src.len() + 256u64)
+    let out = std.bytes.Bytes.with_capacity(src.len() * 2u64 + 256u64)
     if need_runtime && !ast.has_compiler_runtime_import {
         out.push_str("import { c as _c } from \"react/compiler-runtime\";\n")
     }
 
-    // Build quick lookup from top-level node_id -> index in compiled[]
+    // Fast path for single-function files (skip Map allocation).
+    let single_fn = ast.fns.len() == 1u64
+    let single_fn_node = if single_fn { ast.fns[0].node_id } else { NONE_U32 }
     let fn_by_node = Map.new<u32, u64>()
-    let ci: u64 = 0u64
-    while ci < ast.fns.len() {
-        fn_by_node.insert(ast.fns[ci].node_id, ci)
-        ci = ci + 1u64
+    if !single_fn {
+        let ci: u64 = 0u64
+        while ci < ast.fns.len() {
+            fn_by_node.insert(ast.fns[ci].node_id, ci)
+            ci = ci + 1u64
+        }
     }
 
     let sm_anchors = Vec.new<SpanAnchor>()
@@ -1670,19 +1678,21 @@ priv fn compile_source_impl(src: str, opts: CompileOptions, want_map: bool) -> C
                 // Stripped during codegen
             }
             _ => {
-                match fn_by_node.lookup(stmt_id) {
-                    .Some(idx) => {
-                        let fi = ast.fns[idx]
-                        emit_compiled_fn(src, ast, fi, compiled[idx].hir, mut out, want_map, mut sm_anchors)
+                let matched_idx: u64 = if single_fn {
+                    if stmt_id == single_fn_node { 0u64 } else { ast.fns.len() }
+                } else {
+                    fn_by_node.lookup(stmt_id) ?? ast.fns.len()
+                }
+                if matched_idx < ast.fns.len() {
+                    let fi = ast.fns[matched_idx]
+                    emit_compiled_fn(src, ast, fi, compiled[matched_idx].hir, mut out, want_map, mut sm_anchors)
+                } else {
+                    if want_map && sn.start != NONE_U32 {
+                        sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: sn.start })
                     }
-                    .None => {
-                        if want_map && sn.start != NONE_U32 {
-                            sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: sn.start })
-                        }
-                        emit_ts_stripped_slice(src, sn.start, sn.end, mut out)
-                        if sn.kind == NodeKind.VarDecl { out.push_byte(59u8) }
-                        out.push_byte(10u8)
-                    }
+                    emit_ts_stripped_slice(src, sn.start, sn.end, mut out)
+                    if sn.kind == NodeKind.VarDecl { out.push_byte(59u8) }
+                    out.push_byte(10u8)
                 }
             }
         }

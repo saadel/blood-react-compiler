@@ -7,7 +7,7 @@
 <p align="center">An auto-memoizing TSX/JSX compiler written in <a href="https://blood-lang.org">Blood</a>.</p>
 
 <p align="center">
-  <strong>1.05 MB</strong> native binary · <strong>79.9 KB</strong> gzipped WASM (<code>imports: []</code>) · <strong>200/200</strong> official Meta fixtures · <strong>27/27</strong> runtime execution parity
+  <strong>1.05 MB</strong> native binary · <strong>81.8 KB</strong> gzipped WASM (<code>imports: []</code>) · <strong>200/200</strong> official Meta fixtures · <strong>27/27</strong> runtime execution parity
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ Static allocations emit React's sentinel guard (`Symbol.for("react.memo_cache_se
 
 ## Vite Plugin
 
-`vite-plugin-brc` wraps the freestanding 79.9 KB WASM module with zero dependencies and VLQ Source Map v3 support:
+`vite-plugin-brc` wraps the freestanding 81.8 KB WASM module with zero dependencies and VLQ Source Map v3 support:
 
 ```js
 // vite.config.js
@@ -74,7 +74,7 @@ See [examples/vite-react-app/](examples/vite-react-app/) for a working React 19 
 |---|---|---:|---:|---:|---|
 | `babel-plugin-react-compiler` (Node 22) | Full production React Compiler | **5,523.6 ms** | 9.206 | 322.5 MiB | 15 MB `node_modules` |
 | `oxc-transform-react` (Rust, `--release`) | TS + JSX transform (no memoization) | **20.3 ms** | 0.034 | 5.6 MiB | 2.9 MB binary |
-| **`brc`** (Blood 0.0.25, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **28.5 ms** | 0.048 | 5.0 MiB | **1.05 MB** bin / **79.9 KB** gz WASM |
+| **`brc`** (Blood 0.0.25, `--release`) | Parse + HIR/SSA + reactive scopes + codegen | **20.5 ms** | 0.034 | 5.0 MiB | **1.05 MB** bin / **81.8 KB** gz WASM |
 
 *`oxc-transform-react` does not perform auto-memoization and is included as a native Rust TSX/JSX baseline.*
 

@@ -242,9 +242,10 @@ priv fn should_keep_scope(hir: HirFn, sc: ReactiveScope, decls: Vec<u32>, hook_t
                         instr_read_places(hir, ui, mut reads)
                         if reads.contains(d0) { used_elsewhere = true }
                     }
+                    if used_as_test && used_elsewhere { break }
                 }
                 for ub in hir.blocks {
-                    if ub.term.kind == TermKind.Return && ub.term.value == d0 { used_elsewhere = true }
+                    if ub.term.kind == TermKind.Return && ub.term.value == d0 { used_elsewhere = true; break }
                     else if ub.term.kind == TermKind.Branch && ub.term.value == d0 { used_as_test = true }
                 }
                 if used_as_test && !used_elsewhere { return false }
@@ -281,6 +282,7 @@ priv fn should_keep_scope(hir: HirFn, sc: ReactiveScope, decls: Vec<u32>, hook_t
                                 }
                             }
                         }
+                    if has_non_mut_use || escapes { break }
                     }
                     if !escapes && !has_non_mut_use { return false }
                 }
@@ -336,9 +338,13 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     let hook_val_idents = Vec.new<u32>()
     let fn_val_idents = Vec.new<u32>()
     let frozen_idents = Vec.new<u32>()
+    let has_mutating_method = false
     let ci: u64 = 0u64
     while ci < hir.instrs.len() {
         let cins = hir.instrs[ci]
+        if cins.kind == InstrKind.PropertyLoad && (cins.flags & HF_MUTATING_METHOD) != 0u32 {
+            has_mutating_method = true
+        }
         if cins.kind == InstrKind.StoreLocal && (cins.flags & HF_REASSIGN) == 0u32 && (cins.flags & HF_CONST) != 0u32 && cins.lvalue != NONE_U32 {
             let id = hir.places[cins.lvalue.to_u64()].ident_id
             if !const_idents.contains(id) { const_idents.push(id) }
@@ -559,12 +565,14 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                     return
                 }
                 // Follow cross-branch PhiNode sources (handles phi cycles with `seen`)
-                for blk in hir.blocks {
-                    for phi in blk.phis {
-                        if phi.place == cur_p {
-                            for src in phi.sources {
-                                if src.place_id != NONE_U32 && !seen.contains(src.place_id) {
-                                    work.push(src.place_id)
+                if hir.blocks.len() > 1u64 {
+                    for blk in hir.blocks {
+                        for phi in blk.phis {
+                            if phi.place == cur_p {
+                                for src in phi.sources {
+                                    if src.place_id != NONE_U32 && !seen.contains(src.place_id) {
+                                        work.push(src.place_id)
+                                    }
                                 }
                             }
                         }
@@ -1189,7 +1197,7 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
 
     // 4b. Prune non-escaping, truthy-test-only, and hook-tainted allocation scopes.
     let hook_tainted = Set.new<u32>()
-    let taint_changed = true
+    let taint_changed = has_mutating_method
     while taint_changed {
         taint_changed = false
         for ti in hir.instrs {
@@ -1224,26 +1232,20 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
         }
     }
 
-    let kept_scopes = Vec.new<ReactiveScope>()
-    let kept_deps = Vec.new<Vec<u32>>()
-    let kept_decls = Vec.new<Vec<u32>>()
+    let keep_flags = Vec.with_capacity<bool>(raw_scopes.len())
+    let kept_count: u64 = 0u64
     let ksi: u64 = 0u64
     while ksi < raw_scopes.len() {
         let sc = raw_scopes[ksi]
-        if should_keep_scope(hir, sc, raw_decls[ksi], hook_tainted, mut reads) {
-            kept_scopes.push(sc)
-            kept_deps.push(raw_deps[ksi].clone())
-            kept_decls.push(raw_decls[ksi].clone())
-        }
+        let kp = should_keep_scope(hir, sc, raw_decls[ksi], hook_tainted, mut reads)
+        if kp { kept_count = kept_count + 1u64 }
+        keep_flags.push(kp)
         ksi = ksi + 1u64
     }
-    raw_scopes = move kept_scopes
-    raw_deps = move kept_deps
-    raw_decls = move kept_decls
 
     // 4c. If a component/hook has zero scopes yet, memoize a reactive non-hook CallExpr
     // whose result directly escapes via `return` (e.g. `shallowCopy(props)` or `fn?.(props)`).
-    if raw_scopes.len() == 0u64 {
+    if kept_count == 0u64 {
         for blk in hir.blocks {
             if blk.term.kind == TermKind.Return && blk.term.value != NONE_U32 {
                 let rv_id = hir.places[blk.term.value.to_u64()].ident_id
@@ -1256,9 +1258,9 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                         let pl = hir.places[ins.lvalue.to_u64()]
                         let matches_ret = pl.ident_id == rv_id
                         if !matches_ret {
-                            for si in hir.instrs {
-                                if si.kind == InstrKind.StoreLocal && si.op2 == ins.lvalue && si.lvalue != NONE_U32
-                                    && hir.places[si.lvalue.to_u64()].ident_id == rv_id {
+                            for si_m in hir.instrs {
+                                if si_m.kind == InstrKind.StoreLocal && si_m.op2 == ins.lvalue && si_m.lvalue != NONE_U32
+                                    && hir.places[si_m.lvalue.to_u64()].ident_id == rv_id {
                                     matches_ret = true
                                     break
                                 }
@@ -1293,12 +1295,14 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                             })
                             raw_deps.push(move cdeps)
                             raw_decls.push(move cdecls)
+                            keep_flags.push(true)
+                            kept_count = 1u64
                             break
                         }
                     }
                     idx = idx + 1u64
                 }
-                if raw_scopes.len() > 0u64 { break }
+                if kept_count > 0u64 { break }
             }
         }
     }
@@ -1307,6 +1311,10 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     let slot_cursor: u32 = 0u32
     let si: u64 = 0u64
     while si < raw_scopes.len() {
+        if !keep_flags[si] {
+            si = si + 1u64
+            continue
+        }
         let sc = raw_scopes[si]
         let ds = hir.scope_deps.len().to_u32()
         let dl = raw_deps[si].len().to_u32()
