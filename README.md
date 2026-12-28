@@ -134,10 +134,6 @@ node scripts/run_runtime_parity.mjs
 
 ## Remaining Gaps
 
-`brc` v0.7 supports modern TSX/JSX components & hooks, `if`/`else`, ternaries, `for`/`for..of`/`while`/`do..while`, `try`/`catch`/`finally`, `switch`, regex literals, tagged templates, object method shorthand, and verbatim preservation of top-level `class`, `function*`, and `@decorator` declarations.
-
-Where it still stops short of `babel-plugin-react-compiler`:
-
 - **Cross-branch alias cycles** — alias propagation is intraprocedural (6 hops) and does not yet track phi-cycle aliasing across branches.
 - **Custom library purity annotations** — no config option yet for declaring external functions/hooks pure or impure.
 - **Verbatim pass-through** — `switch` statements and top-level `class`/`function*`/`@decorator` declarations are preserved as valid JS rather than lowered into reactive scopes.
