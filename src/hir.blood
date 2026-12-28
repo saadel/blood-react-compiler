@@ -463,12 +463,40 @@ pub fn hir_blank_instr(lvalue: u32, kind: InstrKind) -> HirInstr {
     }
 }
 
+@derive(Copy)
+priv struct EnvEntry {
+    name_start: u32,
+    name_len: u32,
+    place_id: u32,
+}
+
 struct Lowerer {
     src: view str,
     hir: HirFn,
     cur_block: u32,
-    env: Map<str, u32>, // local name -> current place_id
+    env: Vec<EnvEntry>, // flat scope stack: linear reverse scan beats Map<str, u32>
     has_purity: bool,
+}
+
+priv fn l_env_lookup(l: Lowerer, name: view str) -> Option<u32> {
+    let sb: [u8] = l.src
+    let nb: [u8] = name
+    let nlen = nb.len()
+    let i = l.env.len()
+    while i > 0u64 {
+        i = i - 1u64
+        let e = l.env[i]
+        if e.name_len.to_u64() != nlen { continue }
+        let s = e.name_start.to_u64()
+        let ok = true
+        let j: u64 = 0u64
+        while j < nlen {
+            if sb[s + j] != nb[j] { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return .Some(e.place_id) }
+    }
+    .None
 }
 
 fn l_intern_ident(mut l: Lowerer, move name: str) -> u32 {
@@ -479,19 +507,23 @@ fn l_intern_ident(mut l: Lowerer, move name: str) -> u32 {
 }
 
 fn l_bind_local(mut l: Lowerer, ns: u32, ne: u32, kind: PlaceKind) -> u32 {
-    let owned = span_text(l.src, ns, ne).to_owned()
-    let iid = match l.env.lookup_str(owned) {
+    let name: view str = span_text(l.src, ns, ne)
+    let existing = l_env_lookup(l, name)
+    let iid = match existing {
         .Some(ep) => l.hir.places[ep.to_u64()].ident_id,
-        .None => l_intern_ident(mut l, owned.clone()),
+        .None => {
+            let owned = name.to_owned()
+            l_intern_ident(mut l, move owned)
+        },
     }
     let pid = hir_new_named_place(mut l.hir, iid, ns, ne, kind, l.cur_block)
-    l.env.insert(move owned, pid)
+    l.env.push(EnvEntry { name_start: ns, name_len: ne - ns, place_id: pid })
     pid
 }
 
 fn l_lookup_place(mut l: Lowerer, ns: u32, ne: u32) -> u32 {
     let name: view str = span_text(l.src, ns, ne)
-    match l.env.lookup_str(name) {
+    match l_env_lookup(l, name) {
         .Some(pid) => pid,
         .None => {
             // Global reference (not locally defined)
@@ -523,7 +555,7 @@ fn l_has_global_assign(l: Lowerer, ast: Ast, node_id: u32, mut bound: Set<str>) 
                 let lhs = ast.nodes[n.a.to_u64()]
                 if lhs.kind == NodeKind.Ident {
                     let name: view str = span_text(l.src, lhs.start, lhs.end)
-                    if !bound.contains(name) && !(l.env.get_view(name) is .Some(_)) {
+                    if !bound.contains(name) && !(l_env_lookup(l, name) is .Some(_)) {
                         return true
                     }
                 }
@@ -565,8 +597,8 @@ fn l_collect_captures(l: Lowerer, ast: Ast, node_id: u32, mut out: Vec<u32>, mut
         NodeKind.Ident => {
             let name: view str = span_text(l.src, n.start, n.end)
             if !bound.contains(name) {
-                if l.env.get_view(name) is .Some(pid) {
-                    let p = pid.to_owned()
+                if l_env_lookup(l, name) is .Some(pid) {
+                    let p = pid
                     if !out.contains(p) { out.push(p) }
                 }
             }
@@ -734,12 +766,12 @@ fn l_is_safe_inline_memo_block(l: Lowerer, ast: Ast, block_id: u32) -> bool {
                         while j < sn.b {
                             let pp = ast.pat_props[(sn.a + j).to_u64()]
                             let nm: view str = span_text(l.src, pp.local_start, pp.local_end)
-                            if l.env.get_view(nm) is .Some(_) { return false }
+                            if l_env_lookup(l, nm) is .Some(_) { return false }
                             j = j + 1u32
                         }
                     } else {
                         let nm: view str = span_text(l.src, sn.name_start, sn.name_end)
-                        if l.env.get_view(nm) is .Some(_) { return false }
+                        if l_env_lookup(l, nm) is .Some(_) { return false }
                     }
                 }
                 NodeKind.EmptyStmt => {}
@@ -879,7 +911,7 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
             let val = l_lower_expr(mut l, ast, n.b)
             if lhs.kind == NodeKind.Ident {
                 let lname: view str = span_text(l.src, lhs.start, lhs.end)
-                let is_global_assign = match l.env.get_view(lname) {
+                let is_global_assign = match l_env_lookup(l, lname) {
                     .Some(_) => false,
                     .None => true,
                 }
@@ -1251,7 +1283,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                 // actual unbound `LoadGlobal` matching the binding name (never `.x`, `{ x }`, or shadowed params).
                 if n.c != NONE_U32 && n.name_start != NONE_U32 && n.name_end != NONE_U32 {
                     let bname: view str = span_text(l.src, n.name_start, n.name_end)
-                    if !l.env.contains_str(bname) {
+                    if !(l_env_lookup(l, bname) is .Some(_)) {
                         let ti = instrs_before
                         while ti < l.hir.instrs.len() {
                             let tins = l.hir.instrs[ti]
@@ -1290,7 +1322,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                 value: test_p,
             }
 
-            let saved_env = l.env.clone()
+            let env_mark = l.env.len()
             l.cur_block = cons_bb
             l_lower_stmt(mut l, ast, n.b)
             if !l_block_terminated(l, l.cur_block) {
@@ -1300,7 +1332,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             }
 
             if has_alt {
-                l.env = saved_env.clone()
+                l.env.truncate(env_mark)
                 l.cur_block = alt_bb
                 l_lower_stmt(mut l, ast, n.c)
                 if !l_block_terminated(l, l.cur_block) {
@@ -1309,7 +1341,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                     }
                 }
             }
-            l.env = move saved_env
+            l.env.truncate(env_mark)
             l.cur_block = merge_bb
         }
         NodeKind.TryStmt => {
@@ -1339,7 +1371,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                 value: tid,
             }
 
-            let saved_env = l.env.clone()
+            let env_mark = l.env.len()
             l.cur_block = try_bb
             l_lower_stmt(mut l, ast, n.a)
             if !l_block_terminated(l, l.cur_block) {
@@ -1349,7 +1381,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             }
 
             if catch_bb != NONE_U32 {
-                l.env = saved_env.clone()
+                l.env.truncate(env_mark)
                 l.cur_block = catch_bb
                 if n.name_start != NONE_U32 && n.name_end != NONE_U32 {
                     let _ = l_bind_local(mut l, n.name_start, n.name_end, PlaceKind.Local)
@@ -1363,7 +1395,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             }
 
             if finally_bb != NONE_U32 {
-                l.env = saved_env.clone()
+                l.env.truncate(env_mark)
                 l.cur_block = finally_bb
                 l_lower_stmt(mut l, ast, n.c)
                 if !l_block_terminated(l, l.cur_block) {
@@ -1373,7 +1405,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                 }
             }
 
-            l.env = move saved_env
+            l.env.truncate(env_mark)
             l.cur_block = exit_bb
         }
         NodeKind.FnDecl => {
@@ -1434,7 +1466,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
                 _ => 2u8,
             }
             let init_start = l.hir.blocks[preheader_bb.to_u64()].instrs.len().to_u32()
-            let saved_env = l.env.clone()
+            let env_mark = l.env.len()
             if n.kind == NodeKind.ForStmt && n.a != NONE_U32 {
                 l_lower_stmt(mut l, ast, n.a)
             }
@@ -1541,7 +1573,7 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
             l.hir.loops[loop_id.to_u64()].has_alloc = saw_alloc
 
             // Keep outer variable bindings intact after loop (loop-local `let i` does not leak)
-            l.env = move saved_env
+            l.env.truncate(env_mark)
             l.cur_block = exit_bb
         }
         _ => {}
@@ -1556,7 +1588,7 @@ pub fn lower_fn(src: str, ast: Ast, fn_idx: u32) -> HirFn {
         src,
         hir: move hir,
         cur_block: entry,
-        env: Map.new<str, u32>(),
+        env: Vec.with_capacity<EnvEntry>(24u64),
         has_purity: src.contains("@brc-"),
     }
     l.hir.no_memo = fi.no_memo
