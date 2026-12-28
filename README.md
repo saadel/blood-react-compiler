@@ -1,10 +1,18 @@
-# blood-react-compiler (`brc`)
+<p align="center">
+  <img src="assets/logo.svg" alt="blood-react-compiler logo" width="136" height="136" />
+</p>
 
-An auto-memoizing TSX/JSX compiler written in [Blood](https://blood-lang.org).
+<h1 align="center">blood-react-compiler (<code>brc</code>)</h1>
 
-**1.05 MB** native binary · **75 KB** gzipped WASM (`imports: []`) · **100/100** official Meta fixtures · **27/27** runtime execution parity
+<p align="center">An auto-memoizing TSX/JSX compiler written in <a href="https://blood-lang.org">Blood</a>.</p>
 
-[**Live Playground**](https://saadel.dev/brc/) · [**Vite Plugin**](#vite-plugin) · [**Benchmarks**](#benchmarks) · [**Parity**](#parity)
+<p align="center">
+  <strong>1.05 MB</strong> native binary · <strong>75 KB</strong> gzipped WASM (<code>imports: []</code>) · <strong>100/100</strong> official Meta fixtures · <strong>27/27</strong> runtime execution parity
+</p>
+
+<p align="center">
+  <a href="https://saadel.dev/brc/"><strong>Live Playground</strong></a> · <a href="#vite-plugin"><strong>Vite Plugin</strong></a> · <a href="#benchmarks"><strong>Benchmarks</strong></a> · <a href="#parity"><strong>Parity</strong></a>
+</p>
 
 ---
 
