@@ -111,7 +111,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="parity_fixtures")
     ap.add_argument("--manifest", default="scripts/parity_manifest.json")
+    ap.add_argument("--scale", type=int, default=1, help="Multiply each bucket target by this factor (default 1 = 100 fixtures)")
     args = ap.parse_args()
+
+    targets = {k: v * max(args.scale, 1) for k, v in BUCKET_TARGETS.items()}
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -202,7 +205,7 @@ def main() -> int:
             return None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=16) as pool:
-        for bucket, target in BUCKET_TARGETS.items():
+        for bucket, target in targets.items():
             got = []
             cands = candidates_by_bucket[bucket]
             idx = 0
@@ -231,7 +234,7 @@ def main() -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(selected, indent=2) + "\n", encoding="utf-8")
     print(f"Saved {len(selected)} fixtures to {out_dir}/ and manifest to {manifest_path}")
-    return 0 if len(selected) == sum(BUCKET_TARGETS.values()) else 1
+    return 0 if len(selected) == sum(targets.values()) else 1
 
 
 if __name__ == "__main__":

@@ -67,10 +67,119 @@ pub struct CompiledFn {
     hir: HirFn,
 }
 
+@derive(Copy)
+priv struct SpanAnchor {
+    gen_offset: u64,
+    orig_offset: u32,
+}
+
+priv fn build_line_starts(src: view str) -> Vec<u32> {
+    let b: [u8] = src
+    let starts = Vec.new<u32>()
+    starts.push(0u32)
+    let i: u64 = 0u64
+    while i < b.len() {
+        if b[i] == 10u8 {
+            starts.push((i + 1u64).to_u32())
+        }
+        i = i + 1u64
+    }
+    starts
+}
+
+priv fn offset_to_line_col(starts: view Vec<u32>, offset: u32) -> (u32, u32) {
+    let lo: u64 = 0u64
+    let hi: u64 = starts.len()
+    while lo + 1u64 < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if starts[mid] <= offset {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let line = lo.to_u32()
+    let col = if offset >= starts[lo] { offset - starts[lo] } else { 0u32 }
+    (line, col)
+}
+
+priv fn push_vlq(mut out: std.bytes.Bytes, value: i64) {
+    let b64: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let v: u64 = if value < 0i64 { ((-value).to_u64() << 1u64) | 1u64 } else { value.to_u64() << 1u64 }
+    let more = true
+    while more {
+        let digit = v & 31u64
+        v = v >> 5u64
+        if v > 0u64 {
+            digit = digit | 32u64
+        } else {
+            more = false
+        }
+        out.push_byte(b64[digit])
+    }
+}
+
+priv fn encode_source_map_mappings(src: view str, gen_buf: view std.bytes.Bytes, anchors: view Vec<SpanAnchor>) -> str {
+    let starts = build_line_starts(src)
+    let gen: [u8] = gen_buf.view_of()
+    let gn = gen.len()
+    let out = std.bytes.Bytes.new()
+
+    let cur_gen_pos: u64 = 0u64
+    let cur_gen_line: u32 = 0u32
+    let cur_gen_col: u32 = 0u32
+    let emitted_gen_line: u32 = 0u32
+    let prev_gen_col: i64 = 0i64
+    let prev_orig_line: i64 = 0i64
+    let prev_orig_col: i64 = 0i64
+    let seg_on_line = false
+
+    let ai: u64 = 0u64
+    while ai < anchors.len() {
+        let a = anchors[ai]
+        ai = ai + 1u64
+        if a.gen_offset > gn { continue }
+        while cur_gen_pos < a.gen_offset {
+            if gen[cur_gen_pos] == 10u8 {
+                cur_gen_line = cur_gen_line + 1u32
+                cur_gen_col = 0u32
+            } else {
+                cur_gen_col = cur_gen_col + 1u32
+            }
+            cur_gen_pos = cur_gen_pos + 1u64
+        }
+        while emitted_gen_line < cur_gen_line {
+            out.push_byte(59u8) // ';'
+            emitted_gen_line = emitted_gen_line + 1u32
+            prev_gen_col = 0i64
+            seg_on_line = false
+        }
+        let lc = offset_to_line_col(starts, a.orig_offset)
+        let gen_col_i = cur_gen_col.to_i64()
+        let orig_line_i = lc.0.to_i64()
+        let orig_col_i = lc.1.to_i64()
+        if seg_on_line {
+            if gen_col_i == prev_gen_col { continue }
+            out.push_byte(44u8) // ','
+        }
+        push_vlq(mut out, gen_col_i - prev_gen_col)
+        push_vlq(mut out, 0i64)
+        push_vlq(mut out, orig_line_i - prev_orig_line)
+        push_vlq(mut out, orig_col_i - prev_orig_col)
+        prev_gen_col = gen_col_i
+        prev_orig_line = orig_line_i
+        prev_orig_col = orig_col_i
+        seg_on_line = true
+    }
+
+    out.to_str() ?? ""
+}
+
 pub struct CompileOutput {
     code: str,
     hir_json: str,
     scopes_json: str,
+    source_map_mappings: str,
     cache_slots_total: u32,
     scope_count_total: u32,
     bailout_count: u32,
@@ -476,6 +585,14 @@ struct Emitter {
     // Custom variable names for materialized temps (e.g. `t0`, `t1`)
     temp_names: Map<u32, str>,
     next_temp: u32,
+    want_map: bool,
+    sm_anchors: Vec<SpanAnchor>,
+}
+
+priv fn em_record_anchor(mut em: Emitter, gen_offset: u64, orig_offset: u32) {
+    if em.want_map && orig_offset != NONE_U32 {
+        em.sm_anchors.push(SpanAnchor { gen_offset, orig_offset })
+    }
 }
 
 fn em_place_name(mut em: Emitter, pid: u32) -> str {
@@ -831,6 +948,7 @@ fn em_callee_is_syntax_noise(src: str, hir: HirFn, ins: HirInstr) -> bool {
 
 fn em_emit_single_instr_stmt(mut em: Emitter, iid: u32, force_emit: bool, mut out: std.bytes.Bytes, depth: u32) {
     let ins = em.hir.instrs[iid.to_u64()]
+    em_record_anchor(mut em, out.len(), ins.span_start)
     match ins.kind {
         InstrKind.LoadParam | InstrKind.LoadConst | InstrKind.LoadGlobal | InstrKind.JsxText => {}
         InstrKind.RawStmt => {
@@ -1065,6 +1183,7 @@ fn em_emit_scope(mut em: Emitter, sc: ReactiveScope, mut out: std.bytes.Bytes, d
                 emit_indent(mut out, depth + 1u32)
                 out.push_str(nm)
                 out.push_str(" = ")
+                em_record_anchor(mut em, out.len(), ins.span_start)
                 if ins.kind == InstrKind.StoreLocal {
                     em_emit_place(mut em, ins.op2, mut out, depth + 1u32)
                 } else {
@@ -1344,7 +1463,18 @@ fn emit_fn_signature_params(src: str, ast: Ast, fi: FnInfo, mut out: std.bytes.B
     out.push_byte(41u8)
 }
 
-fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.bytes.Bytes) {
+fn emit_compiled_fn(
+    src: str,
+    ast: Ast,
+    fi: FnInfo,
+    hir: HirFn,
+    mut out: std.bytes.Bytes,
+    want_map: bool,
+    mut sm_anchors: Vec<SpanAnchor>,
+) {
+    if want_map && fi.decl_start != NONE_U32 {
+        sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: fi.decl_start })
+    }
     if hir.no_memo {
         emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
         out.push_byte(10u8)
@@ -1354,6 +1484,9 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
         out.push_str("/* brc bailout: ")
         out.push_str(violation_reason(hir.violation_code))
         out.push_str(" */\n")
+        if want_map && fi.decl_start != NONE_U32 {
+            sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: fi.decl_start })
+        }
         emit_ts_stripped_slice(src, fi.decl_start, fi.decl_end, mut out)
         out.push_byte(10u8)
         return
@@ -1399,6 +1532,8 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
         materialized: Set.new<u32>(),
         temp_names: Map.new<u32, str>(),
         next_temp: 0u32,
+        want_map,
+        sm_anchors: move sm_anchors,
     }
     // Mark all param places and destructured param names as already bound by JS signature
     for p in em.hir.param_places {
@@ -1415,6 +1550,7 @@ fn emit_compiled_fn(src: str, ast: Ast, fi: FnInfo, hir: HirFn, mut out: std.byt
     while vi < em.hir.blocks.len() { visited.push(false); vi = vi + 1u64 }
     em_emit_block_cfg(mut em, 0u32, NONE_U32, mut visited, mut out, 1u32)
     out.push_str("}\n")
+    sm_anchors = move em.sm_anchors
 }
 
 @derive(Copy)
@@ -1425,6 +1561,15 @@ pub struct CompileOptions {
 
 /// Runs the full pipeline (lex -> parse -> lower HIR -> SSA -> reactive scopes -> codegen).
 pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
+    compile_source_impl(src, opts, false)
+}
+
+/// Runs the full pipeline and populates `source_map_mappings` with true span-based Source Map v3 VLQ mappings.
+pub fn compile_source_with_map(src: str, opts: CompileOptions) -> CompileOutput {
+    compile_source_impl(src, opts, true)
+}
+
+priv fn compile_source_impl(src: str, opts: CompileOptions, want_map: bool) -> CompileOutput {
     let toks = lex_all(src)
     let ast = parse(src, move toks)
 
@@ -1436,6 +1581,7 @@ pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
             code: out.to_str() ?? "",
             hir_json: "[]",
             scopes_json: "[]",
+            source_map_mappings: "",
             cache_slots_total: 0u32,
             scope_count_total: 0u32,
             bailout_count: 0u32,
@@ -1451,6 +1597,7 @@ pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
             code: out.to_str() ?? "",
             hir_json: "[]",
             scopes_json: "[]",
+            source_map_mappings: "",
             cache_slots_total: 0u32,
             scope_count_total: 0u32,
             bailout_count: 0u32,
@@ -1503,11 +1650,15 @@ pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
         ci = ci + 1u64
     }
 
+    let sm_anchors = Vec.new<SpanAnchor>()
     for stmt_id in ast.top_stmts {
         let sn = ast.nodes[stmt_id.to_u64()]
         match sn.kind {
             NodeKind.ImportDecl => {
                 if (sn.flags & FLAG_TYPE_ONLY) == 0u32 {
+                    if want_map && sn.start != NONE_U32 {
+                        sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: sn.start })
+                    }
                     out.push_str(span_text(src, sn.start, sn.end).trim())
                     out.push_byte(10u8)
                 }
@@ -1519,9 +1670,12 @@ pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
                 match fn_by_node.lookup(stmt_id) {
                     .Some(idx) => {
                         let fi = ast.fns[idx]
-                        emit_compiled_fn(src, ast, fi, compiled[idx].hir, mut out)
+                        emit_compiled_fn(src, ast, fi, compiled[idx].hir, mut out, want_map, mut sm_anchors)
                     }
                     .None => {
+                        if want_map && sn.start != NONE_U32 {
+                            sm_anchors.push(SpanAnchor { gen_offset: out.len(), orig_offset: sn.start })
+                        }
                         emit_ts_stripped_slice(src, sn.start, sn.end, mut out)
                         if sn.kind == NodeKind.VarDecl { out.push_byte(59u8) }
                         out.push_byte(10u8)
@@ -1533,12 +1687,14 @@ pub fn compile_source(src: str, opts: CompileOptions) -> CompileOutput {
 
     let hir_json = if opts.dump_hir { dump_hir_json(src, compiled) } else { "" }
     let scopes_json = if opts.dump_scopes { dump_scopes_json(src, compiled) } else { "" }
+    let source_map_mappings = if want_map { encode_source_map_mappings(src, out, sm_anchors) } else { "" }
     let fn_count = compiled.len().to_u32()
 
     CompileOutput {
         code: out.to_str() ?? "",
         hir_json: move hir_json,
         scopes_json: move scopes_json,
+        source_map_mappings: move source_map_mappings,
         cache_slots_total: total_slots,
         scope_count_total: total_scopes,
         bailout_count: bailouts,

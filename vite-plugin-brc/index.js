@@ -104,21 +104,24 @@ function createCompiler(wasmPath = DEFAULT_WASM) {
   const bytes = readFileSync(wasmPath);
   const mod = new WebAssembly.Module(bytes);
   const inst = new WebAssembly.Instance(mod, {});
-  const { memory, brc_compile } = inst.exports;
+  const { memory, brc_compile, brc_compile_sourcemap } = inst.exports;
 
-  return (source) => {
+  const callExport = (fn, source) => {
     const input = encoder.encode(source);
     const inPtr = 1024;
     const outPtr = inPtr + input.length + 64;
-    let cap = Math.max(65536, input.length * 4);
+    const cap = Math.max(65536, input.length * 4);
     new Uint8Array(memory.buffer, inPtr, input.length).set(input);
-    let written = brc_compile(inPtr, input.length, outPtr, cap);
-    if (written < -1) {
-      // Buffer too small: caller gets original on overflow.
-      return null;
-    }
+    const written = fn(inPtr, input.length, outPtr, cap);
     if (written < 0) return null;
     return decoder.decode(new Uint8Array(memory.buffer, outPtr, written));
+  };
+
+  return {
+    compile: (source) => callExport(brc_compile, source),
+    compileMappings: typeof brc_compile_sourcemap === "function"
+      ? (source) => callExport(brc_compile_sourcemap, source)
+      : null,
   };
 }
 
@@ -133,22 +136,33 @@ export default function brc(options = {}) {
   const exclude = options.exclude ?? /node_modules/;
   const compilationMode = options.compilationMode ?? "infer";
   const directiveRe = /["']use memo["']/;
-  let compile = null;
+  let compiler = null;
 
   return {
     name: "vite-plugin-brc",
     enforce: "pre",
     buildStart() {
-      if (!compile) compile = createCompiler(options.wasmPath);
+      if (!compiler) compiler = createCompiler(options.wasmPath);
     },
     transform(code, id) {
       const cleanId = id.split("?")[0];
       if (!include.test(cleanId) || exclude.test(cleanId)) return null;
       if (compilationMode === "annotation" && !directiveRe.test(code)) return null;
-      if (!compile) compile = createCompiler(options.wasmPath);
-      const out = compile(code);
+      if (!compiler) compiler = createCompiler(options.wasmPath);
+      const out = compiler.compile(code);
       if (out === null || out === code) return null;
-      return { code: out, map: buildSourceMap(code, out, cleanId) };
+      const nativeMappings = compiler.compileMappings ? compiler.compileMappings(code) : null;
+      const map = nativeMappings
+        ? {
+            version: 3,
+            file: cleanId,
+            sources: [cleanId],
+            sourcesContent: [code],
+            names: [],
+            mappings: nativeMappings,
+          }
+        : buildSourceMap(code, out, cleanId);
+      return { code: out, map };
     },
   };
 }

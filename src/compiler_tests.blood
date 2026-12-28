@@ -506,3 +506,11 @@ test "syntax & control flow: regex literals, tagged templates, do/while, and swi
     assert sw_res.code.contains("case \"ok\":")
     assert verify_cache_slots(sw_res.code)
 }
+
+test "source map: emits compiler-driven VLQ span/column mappings" {
+    let src = "import { useState } from \"react\";\nexport function Counter({ step }) {\n  const [n, setN] = useState(0);\n  const label = step + n;\n  return <div>{label}</div>;\n}\n"
+    let res = compile_source_with_map(src, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert res.code.contains("const $ = _c(")
+    assert res.source_map_mappings.len() > 4u64
+    assert res.source_map_mappings.contains(";")
+}

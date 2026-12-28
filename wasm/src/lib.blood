@@ -23,6 +23,14 @@ pub fn brc_compile(input: [u8], mut out: [u8]) -> i32 {
     copy_to_out(res.code, mut out)
 }
 
+/// Compiles TSX/JSX bytes and writes compiler-emitted Source Map v3 VLQ `mappings` into `out`.
+@export("brc_compile_sourcemap")
+pub fn brc_compile_sourcemap(input: [u8], mut out: [u8]) -> i32 {
+    let src = std.text.from_utf8_slice(input) ?? { return -1i32 }
+    let res = brc.compile_source_with_map(src, brc.CompileOptions { dump_hir: false, dump_scopes: false })
+    copy_to_out(res.source_map_mappings, mut out)
+}
+
 /// Compiles TSX/JSX bytes and writes HIR JSON dump into `out`.
 @export("brc_dump_hir")
 pub fn brc_dump_hir(input: [u8], mut out: [u8]) -> i32 {
