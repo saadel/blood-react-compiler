@@ -228,6 +228,8 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     let const_idents = Vec.new<u32>()
     let ref_idents = Vec.new<u32>()
     let hook_val_idents = Vec.new<u32>()
+    let fn_val_idents = Vec.new<u32>()
+    let frozen_idents = Vec.new<u32>()
     let ci: u64 = 0u64
     while ci < hir.instrs.len() {
         let cins = hir.instrs[ci]
@@ -245,6 +247,9 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                     if (od.flags & HF_USE_REF) != 0u32 && !ref_idents.contains(id) {
                         ref_idents.push(id)
                     }
+                } else if od.kind == InstrKind.ArrowFn {
+                    let id = hir.places[cins.lvalue.to_u64()].ident_id
+                    if !fn_val_idents.contains(id) { fn_val_idents.push(id) }
                 }
             }
         }
@@ -261,6 +266,91 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
     let vi: u64 = 0u64
     while vi < hir.instrs.len() {
         let vins = hir.instrs[vi]
+        // Track values frozen by passing into JSX attributes or children
+        if vins.kind == InstrKind.JsxElement {
+            let ai: u32 = 0u32
+            while ai < vins.list_len {
+                let vp = hir.jsx_attrs[(vins.list_start + ai).to_u64()].value_place
+                if vp != NONE_U32 && vp.to_u64() < hir.places.len() {
+                    let fid = hir.places[vp.to_u64()].ident_id
+                    if !frozen_idents.contains(fid) { frozen_idents.push(fid) }
+                }
+                ai = ai + 1u32
+            }
+            let ki: u32 = 0u32
+            while ki < vins.list2_len {
+                let cp = hir.jsx_children[(vins.list2_start + ki).to_u64()]
+                if cp != NONE_U32 && cp.to_u64() < hir.places.len() {
+                    let fid = hir.places[cp.to_u64()].ident_id
+                    if !frozen_idents.contains(fid) { frozen_idents.push(fid) }
+                }
+                ki = ki + 1u32
+            }
+        } else if vins.kind == InstrKind.JsxFragment {
+            let ki: u32 = 0u32
+            while ki < vins.list2_len {
+                let cp = hir.jsx_children[(vins.list2_start + ki).to_u64()]
+                if cp != NONE_U32 && cp.to_u64() < hir.places.len() {
+                    let fid = hir.places[cp.to_u64()].ident_id
+                    if !frozen_idents.contains(fid) { frozen_idents.push(fid) }
+                }
+                ki = ki + 1u32
+            }
+        }
+        // Mutating a frozen value via mutating method call (e.g. `x.push(...)` after JSX)
+        if vins.kind == InstrKind.CallExpr && vins.op1 != NONE_U32 && vins.op1.to_u64() < hir.places.len() {
+            let callee_di = hir.places[vins.op1.to_u64()].def_instr
+            if callee_di != NONE_U32 {
+                let cdi = hir.instrs[callee_di.to_u64()]
+                if cdi.kind == InstrKind.PropertyLoad && (cdi.flags & HF_MUTATING_METHOD) != 0u32 && cdi.op1 != NONE_U32 && cdi.op1.to_u64() < hir.places.len() {
+                    let recv_id = hir.places[cdi.op1.to_u64()].ident_id
+                    if frozen_idents.contains(recv_id) {
+                        hir.hook_violation = true
+                        hir.violation_code = 5u8
+                        return
+                    }
+                }
+            }
+        }
+        // Hook referenced as a value without being called directly (`const x = useState; foo(useFoo); <C fn={useFoo} />`)
+        if vins.kind == InstrKind.StoreLocal && vins.op2 != NONE_U32 && vins.op2.to_u64() < hir.places.len() {
+            let sdi = hir.places[vins.op2.to_u64()].def_instr
+            if sdi != NONE_U32 && hir.instrs[sdi.to_u64()].kind == InstrKind.LoadGlobal && (hir.instrs[sdi.to_u64()].flags & HF_PROP_HOOK) != 0u32 {
+                hir.hook_violation = true
+                hir.violation_code = 9u8
+                return
+            }
+        }
+        if vins.kind == InstrKind.CallExpr {
+            let ai: u32 = 0u32
+            while ai < vins.list_len {
+                let ap = hir.arg_places[(vins.list_start + ai).to_u64()]
+                if ap != NONE_U32 && ap.to_u64() < hir.places.len() {
+                    let adi = hir.places[ap.to_u64()].def_instr
+                    if adi != NONE_U32 && hir.instrs[adi.to_u64()].kind == InstrKind.LoadGlobal && (hir.instrs[adi.to_u64()].flags & HF_PROP_HOOK) != 0u32 {
+                        hir.hook_violation = true
+                        hir.violation_code = 9u8
+                        return
+                    }
+                }
+                ai = ai + 1u32
+            }
+        }
+        if vins.kind == InstrKind.JsxElement {
+            let ai: u32 = 0u32
+            while ai < vins.list_len {
+                let vp = hir.jsx_attrs[(vins.list_start + ai).to_u64()].value_place
+                if vp != NONE_U32 && vp.to_u64() < hir.places.len() {
+                    let vdi = hir.places[vp.to_u64()].def_instr
+                    if vdi != NONE_U32 && hir.instrs[vdi.to_u64()].kind == InstrKind.LoadGlobal && (hir.instrs[vdi.to_u64()].flags & HF_PROP_HOOK) != 0u32 {
+                        hir.hook_violation = true
+                        hir.violation_code = 9u8
+                        return
+                    }
+                }
+                ai = ai + 1u32
+            }
+        }
         // Reassigning an undeclared global or a const local
         if vins.kind == InstrKind.StoreLocal && (vins.flags & HF_REASSIGN) != 0u32 {
             if (vins.flags & HF_GLOBAL_ASSIGN) != 0u32 {
@@ -303,14 +393,14 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                 return
             }
         }
-        // Mutating props, state, context, or hook arguments (including 1-level property aliases)
+        // Mutating props, state, context, globals, local functions, frozen values, or hook arguments (alias-chain up to 6 hops)
         if vins.kind == InstrKind.AssignProp && vins.op1 != NONE_U32 {
             let cur_p = vins.op1
             let steps: u32 = 0u32
-            while cur_p != NONE_U32 && steps < 4u32 {
+            while cur_p != NONE_U32 && steps < 6u32 {
                 steps = steps + 1u32
                 let cpl = hir.places[cur_p.to_u64()]
-                if cpl.kind == PlaceKind.Param || hook_val_idents.contains(cpl.ident_id) {
+                if cpl.kind == PlaceKind.Param || cpl.kind == PlaceKind.Global || hook_val_idents.contains(cpl.ident_id) || fn_val_idents.contains(cpl.ident_id) || frozen_idents.contains(cpl.ident_id) {
                     hir.hook_violation = true
                     hir.violation_code = 5u8
                     return

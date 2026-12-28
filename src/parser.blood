@@ -922,7 +922,14 @@ fn p_parse_single_arrow(mut p: Parser) -> u32 {
     let is_block = p_kind(p) == TokKind.LBrace
     let body = if is_block { p_parse_block(mut p) } else { p_parse_assign(mut p) }
     p.in_nested_fn = p.in_nested_fn - 1u32
-    let end = p.ast.nodes[body.to_u64()].end
+    let end = if is_block {
+        p.ast.nodes[body.to_u64()].end
+    } else if p.pos > 0u64 {
+        let pt = p.toks[p.pos - 1u64]
+        pt.start + pt.len
+    } else {
+        p.ast.nodes[body.to_u64()].end
+    }
     let n = p_blank(NodeKind.ArrowFn, nt.start, end)
     n.a = ps
     n.b = 1u32
@@ -943,7 +950,14 @@ fn p_parse_arrow(mut p: Parser) -> u32 {
     let is_block = p_kind(p) == TokKind.LBrace
     let body = if is_block { p_parse_block(mut p) } else { p_parse_assign(mut p) }
     if !is_top { p.in_nested_fn = p.in_nested_fn - 1u32 }
-    let end = p.ast.nodes[body.to_u64()].end
+    let end = if is_block {
+        p.ast.nodes[body.to_u64()].end
+    } else if p.pos > 0u64 {
+        let pt = p.toks[p.pos - 1u64]
+        pt.start + pt.len
+    } else {
+        p.ast.nodes[body.to_u64()].end
+    }
     let n = p_blank(NodeKind.ArrowFn, start, end)
     n.a = ps
     n.b = pl
@@ -1013,6 +1027,24 @@ fn p_parse_object(mut p: Parser) -> u32 {
                 entries.push(ObjEntry {
                     key_start: kt.start,
                     key_end: kt.start + kt.len,
+                    value_expr: val,
+                    shorthand: false,
+                    spread: false,
+                    computed: false,
+                })
+            } else if p_kind(p) == TokKind.LParen {
+                // Object method shorthand: `{ func(a, b) { ... } }`
+                p_skip_balanced(mut p, TokKind.LParen, TokKind.RParen)
+                if p_match(mut p, TokKind.Colon) { p_skip_ts_type_after_colon(mut p) }
+                let m_end = p_cur(p).start
+                if p_kind(p) == TokKind.LBrace {
+                    p_skip_balanced(mut p, TokKind.LBrace, TokKind.RBrace)
+                    m_end = p_cur(p).start
+                }
+                let val = p_add(mut p, p_blank(NodeKind.Template, kt.start, m_end))
+                entries.push(ObjEntry {
+                    key_start: NONE_U32,
+                    key_end: NONE_U32,
                     value_expr: val,
                     shorthand: false,
                     spread: false,
@@ -1758,7 +1790,44 @@ fn p_parse_top_item(mut p: Parser) -> u32 {
         }
     }
 
+    // Optional leading TypeScript/TC39 decorators: `@dec` / `@dec(...)`
+    while p_kind(p) == TokKind.Unknown && p_text(p, p_cur(p)) == "@" {
+        p_adv(mut p)
+        if p_kind(p) == TokKind.Ident { p_adv(mut p) }
+        while p_match(mut p, TokKind.Dot) {
+            if p_kind(p) == TokKind.Ident { p_adv(mut p) }
+        }
+        if p_kind(p) == TokKind.LParen {
+            p_skip_balanced(mut p, TokKind.LParen, TokKind.RParen)
+        }
+    }
+
     let ck = p_kind(p)
+    // Top-level `class ... { ... }` declaration: preserve verbatim.
+    if ck == TokKind.Ident && p_text(p, p_cur(p)) == "class" {
+        p_adv(mut p)
+        while p_kind(p) != TokKind.LBrace && p_kind(p) != TokKind.Eof {
+            p_adv(mut p)
+        }
+        if p_kind(p) == TokKind.LBrace {
+            p_skip_balanced(mut p, TokKind.LBrace, TokKind.RBrace)
+        }
+        return p_add(mut p, p_blank(NodeKind.ExprStmt, start, p_cur(p).start))
+    }
+
+    // Top-level generator `function* name(...) { ... }`: preserve verbatim.
+    if ck == TokKind.KwFunction && p_peek(p, 1u64).kind == TokKind.Star {
+        p_adv(mut p)
+        p_adv(mut p)
+        while p_kind(p) != TokKind.LBrace && p_kind(p) != TokKind.Eof {
+            p_adv(mut p)
+        }
+        if p_kind(p) == TokKind.LBrace {
+            p_skip_balanced(mut p, TokKind.LBrace, TokKind.RBrace)
+        }
+        return p_add(mut p, p_blank(NodeKind.ExprStmt, start, p_cur(p).start))
+    }
+
     if ck == TokKind.KwType || ck == TokKind.KwInterface {
         // TypeScript declaration: skip cleanly so codegen strips it.
         p_adv(mut p)

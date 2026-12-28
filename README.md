@@ -86,7 +86,7 @@ Fetched from `facebook/react` via [scripts/fetch_official_fixtures.py](scripts/f
 
 | Check | Passing |
 |---|---:|
-| **All 4 checks** | **100 / 100** |
+| **All 4 checks (200-fixture slice)** | **184 / 200** (`200/200` valid JS/JSX, `200/200` IR, `193/200` decision) |
 | Decision parity (`## Error` vs `## Code`) | **100 / 100** |
 | Valid JS/JSX (TypeScript parser) | **100 / 100** |
 | IR invariants (`verify_ssa` + `verify_cache_slots`) | **100 / 100** |
@@ -134,11 +134,11 @@ node scripts/run_runtime_parity.mjs
 
 ## Current Boundaries
 
-`brc` v0.5 targets modern TSX/JSX components and hooks. Where it currently stops short of `babel-plugin-react-compiler`:
+`brc` v0.7 targets modern TSX/JSX components and hooks. Current boundaries vs. `babel-plugin-react-compiler`:
 
-- **Alias & effect analysis:** Intraprocedural and conservative — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook properties, hook/prop/state mutations), but does not track cross-branch alias cycles or custom library purity annotations.
+- **Alias & effect analysis:** Intraprocedural with 6-hop alias-chain propagation — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook globals/properties, frozen-value mutations like `x.push()` after JSX, global/function-property mutations, and hook/prop/state mutations). Does not yet track cross-branch alias cycles, mutation inside nested closures, or custom library purity annotations.
 - **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while`/`do..while` loops, `try`/`catch`/`finally`, and `switch` (verbatim lowering) are supported.
-- **JS/TS syntax:** Covers the standard functional component/hook subset including regex literals and tagged templates, but not yet classes, generators, or decorators.
+- **JS/TS syntax:** Compiles functional components/hooks including regex literals, tagged templates, and object method shorthand; top-level `class`, `function*` generators, and `@decorator` declarations are parsed and preserved verbatim.
 
 ## License
 

@@ -754,6 +754,9 @@ fn em_emit_instr_expr(mut em: Emitter, iid: u32, mut out: std.bytes.Bytes, depth
                     em_emit_place(mut em, it.value_place, mut out, depth)
                 } else if it.shorthand {
                     out.push_str(span_text(em.src, it.key_start, it.key_end))
+                } else if it.key_start == NONE_U32 {
+                    // Object method shorthand preserved verbatim
+                    em_emit_place(mut em, it.value_place, mut out, depth)
                 } else if it.computed {
                     out.push_byte(91u8)
                     out.push_str(span_text(em.src, it.key_start, it.key_end))

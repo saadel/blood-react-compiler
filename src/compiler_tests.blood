@@ -514,3 +514,28 @@ test "source map: emits compiler-driven VLQ span/column mappings" {
     assert res.source_map_mappings.len() > 4u64
     assert res.source_map_mappings.contains(";")
 }
+
+test "v0.7 boundaries: frozen/global/fn mutation, uncalled hooks, method shorthand, class/generator/decorator" {
+    // Frozen value mutated after JSX
+    assert compile_source("function C(props) { const x = []; <div>{x}</div>; x.push(props.v); return x; }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    // Uncalled hooks assigned, passed to call, or passed as JSX prop
+    assert compile_source("function C() { const x = useState; return x(null); }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    assert compile_source("function C() { return foo(useFoo); }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    assert compile_source("function C() { return <Child fn={useFoo} />; }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    // Global and local function property mutations
+    assert compile_source("function C() { wat.test = 1; return wat; }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    assert compile_source("function C() { const f = () => <div />; f.displayName = \"X\"; return f; }", CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+    // Object method shorthand
+    let om = compile_source("function useFoo() { const [s] = useState(false); return { get() { return s; } }; }", CompileOptions { dump_hir: false, dump_scopes: false })
+    assert om.code.contains("get() { return s; }")
+    // Top-level class, generator, and decorator preserved verbatim alongside a compiled component
+    let mixed = compile_source("@sealed\nclass Helper { value() { return 1; } }\nfunction* gen() { yield 1; }\nexport function View({ x }) { return <div>{x}</div>; }", CompileOptions { dump_hir: false, dump_scopes: false })
+    assert mixed.code.contains("class Helper")
+    assert mixed.code.contains("function* gen()")
+    assert mixed.code.contains("const $ = _c(")
+    assert verify_cache_slots(mixed.code)
+    // Parenthesized JSX arrow body keeps closing paren
+    let arr = compile_source("function C(props) { return <div>{props.items.map(item => (\n  <Item key={item.id} />\n))}</div>; }", CompileOptions { dump_hir: false, dump_scopes: false })
+    assert arr.code.contains("))}</div>")
+    assert verify_cache_slots(arr.code)
+}
