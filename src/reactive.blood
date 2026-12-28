@@ -26,7 +26,7 @@ pub fn is_alloc_instr(ins: HirInstr) -> bool {
     match ins.kind {
         InstrKind.ObjectExpr | InstrKind.ArrayExpr | InstrKind.ArrowFn
         | InstrKind.JsxElement | InstrKind.JsxFragment | InstrKind.NewExpr => true,
-        InstrKind.CallExpr => (ins.flags & HF_IS_HOOK) == 0u32 && (ins.flags & HF_HAS_SPREAD_ARG) != 0u32,
+        InstrKind.CallExpr => (ins.flags & HF_IS_HOOK) == 0u32 && ((ins.flags & HF_HAS_SPREAD_ARG) != 0u32 || (ins.flags & HF_PURE_CALL) != 0u32),
         _ => false,
     }
 }
@@ -393,33 +393,58 @@ pub fn infer_reactive_scopes(mut hir: HirFn) {
                 return
             }
         }
-        // Mutating props, state, context, globals, local functions, frozen values, or hook arguments (alias-chain up to 6 hops)
+        // Custom @brc-impure call bailout
+        if vins.kind == InstrKind.CallExpr && (vins.flags & HF_IMPURE_CALL) != 0u32 {
+            hir.hook_violation = true
+            hir.violation_code = 5u8
+            return
+        }
+        // Mutating props, state, context, globals, local functions, frozen values, or hook arguments
+        // Worklist DFS traverses arbitrary alias chains and cross-branch phi cycles safely.
         if vins.kind == InstrKind.AssignProp && vins.op1 != NONE_U32 {
-            let cur_p = vins.op1
-            let steps: u32 = 0u32
-            while cur_p != NONE_U32 && steps < 6u32 {
-                steps = steps + 1u32
+            let work = Vec.new<u32>()
+            let seen = Set.new<u32>()
+            work.push(vins.op1)
+            let wi: u64 = 0u64
+            while wi < work.len() {
+                let cur_p = work[wi]
+                wi = wi + 1u64
+                if cur_p == NONE_U32 || cur_p.to_u64() >= hir.places.len() || seen.contains(cur_p) {
+                    continue
+                }
+                seen.insert(cur_p)
                 let cpl = hir.places[cur_p.to_u64()]
                 if cpl.kind == PlaceKind.Param || cpl.kind == PlaceKind.Global || hook_val_idents.contains(cpl.ident_id) || fn_val_idents.contains(cpl.ident_id) || frozen_idents.contains(cpl.ident_id) {
                     hir.hook_violation = true
                     hir.violation_code = 5u8
                     return
                 }
-                if cpl.def_instr == NONE_U32 { break }
-                let cdi = hir.instrs[cpl.def_instr.to_u64()]
-                if is_hook_instr(cdi) {
-                    hir.hook_violation = true
-                    hir.violation_code = 5u8
-                    return
+                // Follow cross-branch PhiNode sources (handles phi cycles with `seen`)
+                for blk in hir.blocks {
+                    for phi in blk.phis {
+                        if phi.place == cur_p {
+                            for src in phi.sources {
+                                if src.place_id != NONE_U32 && !seen.contains(src.place_id) {
+                                    work.push(src.place_id)
+                                }
+                            }
+                        }
+                    }
                 }
-                if cdi.kind == InstrKind.PropertyLoad {
-                    cur_p = cdi.op1
-                } else if cdi.kind == InstrKind.StoreLocal {
-                    cur_p = cdi.op2
-                } else if cdi.kind == InstrKind.DestructureProp {
-                    cur_p = cdi.op1
-                } else {
-                    break
+                if cpl.def_instr != NONE_U32 && cpl.def_instr.to_u64() < hir.instrs.len() {
+                    let cdi = hir.instrs[cpl.def_instr.to_u64()]
+                    if is_hook_instr(cdi) {
+                        hir.hook_violation = true
+                        hir.violation_code = 5u8
+                        return
+                    }
+                    if cdi.kind == InstrKind.PropertyLoad {
+                        work.push(cdi.op1)
+                    } else if cdi.kind == InstrKind.StoreLocal {
+                        work.push(cdi.op2)
+                    } else if cdi.kind == InstrKind.DestructureProp {
+                        work.push(cdi.op1)
+                    }
                 }
             }
         }

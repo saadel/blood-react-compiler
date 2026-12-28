@@ -132,11 +132,11 @@ python3 scripts/fetch_official_fixtures.py && python3 scripts/run_parity.py
 node scripts/run_runtime_parity.mjs
 ```
 
-## Remaining Gaps
+## Notes
 
-- **Cross-branch alias cycles** — alias propagation is intraprocedural (6 hops) and does not yet track phi-cycle aliasing across branches.
-- **Custom library purity annotations** — no config option yet for declaring external functions/hooks pure or impure.
-- **Verbatim pass-through** — `switch` statements and top-level `class`/`function*`/`@decorator` declarations are preserved as valid JS rather than lowered into reactive scopes.
+- **Purity annotations:** Mark external functions with `// @brc-pure fnA, fnB` (memoizable) or `// @brc-impure fnC` (forces bailout).
+- **Alias analysis:** Full worklist DFS follows alias chains and cross-branch `PhiNode` cycles without fixed hop limits.
+- **Non-React declarations:** Top-level `class`, `function*`, and `@decorator` declarations are preserved as valid JS. `switch` lowers its discriminant into SSA and emits the switch body verbatim.
 
 ## License
 

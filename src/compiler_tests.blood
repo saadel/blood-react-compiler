@@ -539,3 +539,20 @@ test "v0.7 boundaries: frozen/global/fn mutation, uncalled hooks, method shortha
     assert arr.code.contains("))}</div>")
     assert verify_cache_slots(arr.code)
 }
+
+test "phi-cycle alias worklist and @brc-pure / @brc-impure annotations" {
+    // Cross-branch phi alias mutation bails out (one branch aliases props.a, other allocates fresh obj)
+    let phi_mut = "function C({ a, flag }) { let x = { ok: true }; if (flag) { x = a; } x.ok = false; return x; }"
+    assert compile_source(phi_mut, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+
+    // @brc-impure bails out on custom impure call
+    let imp = "// @brc-impure trackSideEffect\nexport function C({ id }) { const r = trackSideEffect(id); return <div>{r}</div>; }"
+    assert compile_source(imp, CompileOptions { dump_hir: false, dump_scopes: false }).bailout_count == 1u32
+
+    // @brc-pure memoizes custom pure helper call
+    let pure = "// @brc-pure formatBadge\nexport function C({ label }) { const out = formatBadge(label); return out; }"
+    let pres = compile_source(pure, CompileOptions { dump_hir: false, dump_scopes: false })
+    assert pres.bailout_count == 0u32
+    assert pres.code.contains("const $ = _c(")
+    assert verify_cache_slots(pres.code)
+}
