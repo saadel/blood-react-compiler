@@ -1210,7 +1210,8 @@ fn p_parse_unary(mut p: Parser) -> u32 {
     let k = p_kind(p)
     if k == TokKind.Bang || k == TokKind.Minus || k == TokKind.Plus || k == TokKind.Tilde
         || k == TokKind.KwTypeof || k == TokKind.KwVoid || k == TokKind.KwAwait
-        || k == TokKind.PlusPlus || k == TokKind.MinusMinus {
+        || k == TokKind.PlusPlus || k == TokKind.MinusMinus
+        || (k == TokKind.Ident && p_text(p, p_cur(p)) == "delete") {
         let op = p_adv(mut p)
         let arg = p_parse_unary(mut p)
         let end = p.ast.nodes[arg.to_u64()].end

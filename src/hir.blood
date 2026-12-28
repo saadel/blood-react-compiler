@@ -707,6 +707,19 @@ fn l_lower_expr(mut l: Lowerer, ast: Ast, node_id: u32) -> u32 {
         }
         NodeKind.Unary => {
             let arg = l_lower_expr(mut l, ast, n.a)
+            if span_text(l.src, n.name_start, n.name_end) == "delete" && arg != NONE_U32 && arg.to_u64() < l.hir.places.len() {
+                let adi = l.hir.places[arg.to_u64()].def_instr
+                if adi != NONE_U32 {
+                    let ad = l.hir.instrs[adi.to_u64()]
+                    if (ad.kind == InstrKind.PropertyLoad || ad.kind == InstrKind.ComputedLoad) && ad.op1 != NONE_U32 && ad.op1.to_u64() < l.hir.places.len() {
+                        let bk = l.hir.places[ad.op1.to_u64()].kind
+                        if bk == PlaceKind.Global || bk == PlaceKind.Param {
+                            l.hir.hook_violation = true
+                            l.hir.violation_code = 5u8
+                        }
+                    }
+                }
+            }
             let lv = hir_new_temp(mut l.hir, l.cur_block)
             let ins = hir_blank_instr(lv, InstrKind.UnaryOp)
             ins.op1 = arg
@@ -1188,6 +1201,42 @@ fn l_lower_stmt(mut l: Lowerer, ast: Ast, node_id: u32) {
 
             l.env = move saved_env
             l.cur_block = exit_bb
+        }
+        NodeKind.FnDecl => {
+            // Flag param/prop mutations inside nested function declarations (`function test() { options.foo = ... }`).
+            let sub = ast.nodes[n.c.to_u64()]
+            let sb: [u8] = span_text(l.src, sub.start, sub.end)
+            let sn = sb.len()
+            for pp in l.hir.param_places {
+                if pp.to_u64() >= l.hir.places.len() { continue }
+                let pn: [u8] = span_text(l.src, l.hir.places[pp.to_u64()].name_start, l.hir.places[pp.to_u64()].name_end)
+                let plen = pn.len()
+                if plen == 0u64 { continue }
+                let si: u64 = 0u64
+                while si + plen + 3u64 < sn {
+                    let match_ok = true
+                    if si > 0u64 && is_alnum(sb[si - 1u64]) {
+                        match_ok = false
+                    } else {
+                        let pi: u64 = 0u64
+                        while pi < plen {
+                            if sb[si + pi] != pn[pi] { match_ok = false; break }
+                            pi = pi + 1u64
+                        }
+                    }
+                    if match_ok && sb[si + plen] == 46u8 {
+                        let q = si + plen + 1u64
+                        while q < sn && is_alnum(sb[q]) { q = q + 1u64 }
+                        while q < sn && (sb[q] == 32u8 || sb[q] == 9u8) { q = q + 1u64 }
+                        if q < sn && sb[q] == 61u8 && (q + 1u64 >= sn || sb[q + 1u64] != 61u8) {
+                            l.hir.hook_violation = true
+                            l.hir.violation_code = 5u8
+                            return
+                        }
+                    }
+                    si = si + 1u64
+                }
+            }
         }
         NodeKind.SwitchStmt => {
             let lv = hir_new_temp(mut l.hir, l.cur_block)
