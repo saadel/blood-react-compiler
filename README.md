@@ -132,13 +132,15 @@ python3 scripts/fetch_official_fixtures.py && python3 scripts/run_parity.py
 node scripts/run_runtime_parity.mjs
 ```
 
-## Current Boundaries
+## Remaining Gaps
 
-`brc` v0.7 targets modern TSX/JSX components and hooks. Current boundaries vs. `babel-plugin-react-compiler`:
+`brc` v0.7 supports modern TSX/JSX components & hooks, `if`/`else`, ternaries, `for`/`for..of`/`while`/`do..while`, `try`/`catch`/`finally`, `switch`, regex literals, tagged templates, object method shorthand, and verbatim preservation of top-level `class`, `function*`, and `@decorator` declarations.
 
-- **Alias & effect analysis:** Intraprocedural with 6-hop alias-chain propagation — validates Rules of React (`ref.current` reads, `const`/global reassignments, uncalled hook globals/properties, frozen-value mutations like `x.push()` after JSX, `delete` on global/param properties, global/function-property mutations, prop mutations in nested functions, and hook/prop/state mutations). Does not yet track cross-branch alias cycles or custom library purity annotations.
-- **Control flow:** `if`/`else`, ternaries, `for`/`for..of`/`while`/`do..while` loops, `try`/`catch`/`finally`, and `switch` (verbatim lowering) are supported.
-- **JS/TS syntax:** Compiles functional components/hooks including regex literals, tagged templates, and object method shorthand; top-level `class`, `function*` generators, and `@decorator` declarations are parsed and preserved verbatim.
+Where it still stops short of `babel-plugin-react-compiler`:
+
+- **Cross-branch alias cycles** — alias propagation is intraprocedural (6 hops) and does not yet track phi-cycle aliasing across branches.
+- **Custom library purity annotations** — no config option yet for declaring external functions/hooks pure or impure.
+- **Verbatim pass-through** — `switch` statements and top-level `class`/`function*`/`@decorator` declarations are preserved as valid JS rather than lowered into reactive scopes.
 
 ## License
 
